@@ -345,10 +345,16 @@ pub enum Provider {
     ///
     /// 所以这里显式选 `AdapterKind::OpenAI` + 端点覆盖。
     MiniMax,
-    /// DeepSeek。OpenAI 兼容协议。
+    /// DeepSeek 官方 API。OpenAI 兼容协议。
     ///
-    /// 端点来源：DeepSeek 官方 API 文档（`api-docs.deepseek.com`）的
-    /// 「OpenAI 兼容」段。**未在本机实测。**
+    /// 端点与模型名来源：DeepSeek 官方 API 文档（`api-docs.deepseek.com`，2026-12-21 读取）：
+    /// OpenAI 格式 Base URL `https://api.deepseek.com`（Anthropic 格式为
+    /// `https://api.deepseek.com/anthropic`，本预设用 OpenAI）；现役模型
+    /// `deepseek-flash`（实际服务 DeepSeek-V4.1-Flash-1214）与 `deepseek-v4-pro`；
+    /// 旧名 `deepseek-chat` / `deepseek-reasoner` 已于 2026-07-24 退役。
+    /// **本机未配置 DeepSeek 官方 Key，未真调**——清单是文档快照，不构成「验过」；
+    /// 端点的 `/chat/completions`、`/v1/chat/completions`、`/anthropic/v1/messages`
+    /// 无 Key 探测均为 HTTP 401（路径存在、需鉴权），不是 404。
     DeepSeek,
     /// 阿里通义千问（DashScope / 百炼）。OpenAI 兼容协议。
     ///
@@ -548,7 +554,7 @@ impl Provider {
             // 那是另一家、另一种协议，见上面 `MiniMax` 的文档。
             Self::MiniMax => "https://api.minimaxi.com/v1/",
             // ↓↓↓ 以下三家的端点抄自官方文档，**未在本机实测**。见文件头。
-            Self::DeepSeek => "https://api.deepseek.com/v1/",
+            Self::DeepSeek => "https://api.deepseek.com/",
             Self::Qwen => "https://dashscope.aliyuncs.com/compatible-mode/v1/",
             Self::Zhipu => "https://open.bigmodel.cn/api/paas/v4/",
             // ↓↓↓ 本机两个，同样**未实测**（本机没装）。
@@ -618,7 +624,9 @@ impl Provider {
                 "MiniMax-M3",
             ],
             // ↓↓ 抄自文档，未实测；清单只是给界面一个候选，不构成「验过」。
-            Self::DeepSeek => &["deepseek-chat"],
+            // DeepSeek 官方 2026-12-21 文档：deepseek-flash（V4.1-Flash-1214）、deepseek-v4-pro。
+            // 旧别名 deepseek-chat / deepseek-reasoner 已于 2026-07-24 退役，不放回清单。
+            Self::DeepSeek => &["deepseek-flash", "deepseek-v4-pro"],
             Self::Qwen => &["qwen-plus"],
             Self::Zhipu => &["glm-4-flash"],
             Self::Ollama | Self::LmStudio | Self::Custom => &[],
@@ -2658,6 +2666,27 @@ mod tests {
         }
     }
 
+    /// **DeepSeek 官方 API 预设跟官方 2026-12-21 文档：现役两个模型名、退役别名不出现、端点按文档。**
+    ///
+    /// 本机没有 DeepSeek 官方 Key，未能真调；这条只钉文档快照与端点字面量，
+    /// 无 Key 探测 `/chat/completions` 返回 401（存在、需鉴权）而非 404。
+    #[test]
+    fn official_deepseek_preset_matches_the_current_documented_models() {
+        assert_eq!(Provider::DeepSeek.default_model(), "deepseek-flash");
+        let models = Provider::DeepSeek.models();
+        assert!(models.contains(&"deepseek-flash"), "{models:?}");
+        assert!(models.contains(&"deepseek-v4-pro"), "{models:?}");
+        for retired in ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash"] {
+            assert!(
+                !models.contains(&retired),
+                "{retired:?} 不是 2026-12-21 的官方现役模型名，别放回清单"
+            );
+        }
+        let route = Route::preset(Provider::DeepSeek).unwrap();
+        assert_eq!(route.base_url(), "https://api.deepseek.com/");
+        assert_eq!(route.protocol(), Protocol::OpenAiCompatible);
+    }
+
     /// **思考块必须剥掉**（2026-10-23 实测的形态）。
     #[test]
     fn think_blocks_are_stripped() {
@@ -3270,7 +3299,7 @@ mod tests {
 
         // 没实测过清单的那几家同样重来——我们没有依据说旧名字还对。
         cell.set_route(Route::preset(Provider::DeepSeek).unwrap());
-        assert_eq!(cell.get(), "deepseek-chat");
+        assert_eq!(cell.get(), "deepseek-flash");
 
         // 只换自定义地址：厂商没变，名字留着。
         cell.set_route(Route::custom(Protocol::OpenAiCompatible, "https://o.example/v1").unwrap());
@@ -3341,12 +3370,12 @@ mod tests {
             Route::custom(Protocol::OpenAiCompatible, "https://other.example/v1").unwrap(),
         );
 
-        assert_eq!(d.route().base_url(), "https://api.deepseek.com/v1/");
+        assert_eq!(d.route().base_url(), "https://api.deepseek.com/");
         assert_eq!(l.route().base_url(), "https://other.example/v1/");
         // 代理是**同一份**——单独一栏、不重复填，就该只有一处可改。
         proxy.set("").expect("清空");
         assert_eq!(proxy.get(), None);
-        assert_eq!(d.route().base_url(), "https://api.deepseek.com/v1/");
+        assert_eq!(d.route().base_url(), "https://api.deepseek.com/");
         assert_eq!(l.route().base_url(), "https://other.example/v1/");
     }
 
