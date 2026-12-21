@@ -390,19 +390,26 @@
    *
    * ⚠ 不放进任何一组：代理是网络层的属性。放进去就意味着填两次，
    *   而两份迟早不一样——「一组走代理、一组不走」是个没人主动想要的状态。
+   *
+   * ⚠ **留空不是「直连」**（2026-12-21 实测订正）：对境外预设
+   *   （TypeSafe / OpenRouter / OpenAI / Anthropic），留空 = 自动探测本机已开的代理，
+   *   找不到才 DoH 直连；国内预设才直接连。Jev 直连 `api.typesafe.ai` 实测 HTTP 451，
+   *   而本机 Clash 的 7897 被自动探测到并发起了 ESTABLISHED 连接。
    */
   async function saveProxy() {
     proxyNote = null;
     if (!HAS_TAURI) {
       proxyNote = proxyDraft.trim()
         ? '已设。**两组模型都走它**，下一次请求生效。'
-        : '已清空，现在直连。';
+        : '已清空，恢复自动：境外模型探测本机代理，国内模型直连。';
       return;
     }
     try {
       const p = await invoke<ProxyView>('set_proxy', { url: proxyDraft });
       proxyDraft = p.url;
-      proxyNote = p.url ? '已设。**两组模型都走它**，下一次请求生效。' : '已清空，现在直连。';
+      proxyNote = p.url
+        ? '已设。**两组模型都走它**，下一次请求生效。'
+        : '已清空，恢复自动：境外模型探测本机代理，国内模型直连。';
     } catch (e) {
       // 写失败就**读回真实值** —— 别让输入框停在一个程序并不认同的状态上。
       proxyDraft = await invoke<ProxyView>('get_proxy')
@@ -1455,7 +1462,7 @@
         type="text"
         autocomplete="off"
         spellcheck="false"
-        placeholder="http://127.0.0.1:7897（空=直连）"
+        placeholder="http://127.0.0.1:7897（留空=自动）"
         bind:value={proxyDraft}
         onkeydown={(e) => onInputEnter(e, () => void saveProxy())}
       />
@@ -1463,11 +1470,10 @@
         >{view.proxy.url ? '改用它' : '用它'}</button
       >
     </div>
-    <!-- ⚠ 2026-10-18：原文「两组模型与「测连通」都走它。账号密码那部分在
-         日志里会被抹掉。」前半句与上面 `cs-label` 的 title **逐字重复**——
-         而 title 只在 hover 可见，等于占了一行常驻文字去重复一句看不见的
-         内容；后半句才是这一屏为数不多的隐私承诺。
-         ⇒ 去掉重复的前半句，把「留空 = 直连」这个后果提到正文。 -->
+    <!-- ⚠ 2026-12-21 订正：旧文案写「空=直连」「已清空，现在直连」，但 Jev 等境外
+         预设留空会**自动探测本机代理**（本机实测自动连到 7897）。这里是帮助说明，
+         不是提示词——把「自动 ≠ 免代理」写清楚。 -->
+    <p class="cs-note">留空 = 自动，不是免代理：境外模型先探测本机已开的代理，国内模型直连。</p>
     {#if proxyNote}
       <p class="cs-note" role="status">{proxyNote}</p>
     {/if}
