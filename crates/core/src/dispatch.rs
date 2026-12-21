@@ -121,7 +121,7 @@ impl DeliveryReceipt {
             Self::NotSent => "确定没发，可以重试",
             Self::Sent => "已送达并回读验证",
             Self::Filled => "已填进输入框并停在光标处——没有发出去，要发你自己按回车",
-            Self::Copied => "已复制到剪贴板——没有碰微信，自己去粘贴发送",
+            Self::Copied => "已复制",
             Self::PossiblySent => "可能已经发出去了——不再自动重放，请自己看一眼聊天窗口",
             Self::Failed(_) => "明确失败，可以按退避重试",
             Self::TimedOut => "回读超时，按「可能已发送」对待——不再自动重放",
@@ -641,19 +641,21 @@ mod tests {
         assert!(!DeliveryReceipt::TimedOut.replay_safe());
     }
 
-    /// **仅复制档的回执不能谎称「可能已发送」，也不能让人去查微信。**
+    /// **回执只交代「刚才那下做成了什么」，不重复档位说明，也不能谎称「可能已发送」。**
+    ///
+    /// 用户在真机上看到的旧句是「已复制到剪贴板——没有碰微信，自己去粘贴发送」：
+    /// 它把「仅复制」档位已经说过的安全边界又念了一遍。回执应当短到一眼读完；
+    /// 「没碰微信」由 Copy 分支的源码守卫与文档负责，不塞进成功回执。
     #[test]
-    fn copied_is_terminal_and_says_it_never_touched_wechat() {
+    fn copied_is_terminal_and_says_only_that_it_was_copied() {
         let mut d = Dispatcher::new();
         d.set_tier(Dispatch::Copy);
         let n = d.next(DeliveryReceipt::Copied, 0);
-        assert!(
-            matches!(n, Next::Halt { .. }),
-            "Copied 是终态，不该自动重试：{n:?}"
-        );
+        let Next::Halt { reason } = &n else {
+            panic!("Copied 是终态，不该自动重试：{n:?}");
+        };
+        assert_eq!(reason, "已复制", "回执只报结果，不重复档位说明：{reason}");
         let said = n.explain();
-        assert!(said.contains("已复制到剪贴板"), "{said}");
-        assert!(said.contains("没有碰微信"), "{said}");
         assert!(!said.contains("可能已经发出去了"), "{said}");
     }
 }

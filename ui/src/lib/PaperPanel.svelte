@@ -3027,15 +3027,22 @@
     opacity: 0.26;
   }
 
-  /* 回执。成功走墨色、失败走红——红留给「没发成」这个必须看见的结果。 */
+  /* 回执是机器对这次动作的交代，不是用户写下的内容：
+   * 和状态句同一支仿宋、同走铅笔灰；墨色只留给正文 / 当前选中项。
+   * 2026-12-21：原来是 12px 系统雅黑 + 墨色，像一条贴错纸的提示条。
+   * 14px 是仿宋 400 的下限（规范 §4.2），也把面板上最后一处 12px 例外收回。
+   * 成功只说「已复制」；失败才转红，且用更深一档的 --cs-live-dim 过 AA（5.15:1）。 */
   .cs-act-note {
     margin: 2px 0 0;
-    font-size: 12px;
-    line-height: 1.4;
-    color: var(--cs-ink);
+    font-family: FangSong, STFangsong, '仿宋', serif;
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 1.5;
+    letter-spacing: 0.01em;
+    color: var(--cs-pencil);
   }
   .cs-act-note-bad {
-    color: var(--cs-pencil-red);
+    color: var(--cs-live-dim);
   }
 
   .cs-pick {

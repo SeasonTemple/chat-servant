@@ -13,7 +13,8 @@
 1. `crates/core/src/dispatch.rs`：`Dispatch` 从两档扩为三档，按档位由低到高：
    `Copy`（仅复制到剪贴板，**默认**，会话结束回落）→ `Manual`（仅填入输入框）→
    `Auto`（自动发送，不二次确认）。`DeliveryReceipt` 新增终态 `Copied`；
-   `explain()` 为「已复制到剪贴板——没有碰微信，自己去粘贴发送」，`replay_safe()` 为假（不重试）。
+   `explain()` 为「已复制」（原为「已复制到剪贴板——没有碰微信，自己去粘贴发送」；2026-12-21
+   用户反馈过于啰嗦，缩句与回执样式修订见票 106），`replay_safe()` 为假（不重试）。
    守卫测试改名 `the_tier_set_is_exactly_three_and_named`（断言恰好三档与顺序）。
 2. `crates/capture/src/inject.rs`：新增 `copy_text(&str)`——只做剪贴板写入 + 回读字节校验，
    不含任何找窗口 / 抢焦点 / 清空输入框 / Ctrl+V / 回车动作。
@@ -32,7 +33,7 @@
 ## 三、验收
 
 - [x] `cargo test -p chatservant-core --lib`：**55 passed**（含三档集合、默认最低档、会话结束回落
-      `Copy`、`Copied` 终态与「没有碰微信」文案）。
+      `Copy`、`Copied` 终态与回执只报「已复制」；「不再重复档位说明」的断言见票 106）。
 - [x] `cargo test -p chatservant-reason -p chatservant-capture --lib` 通过（含剪贴板往返、MiniMax 列表）。
 - [x] `cargo test -p chat-servant-app --bins`：**140 passed**（含新守卫
       `copy_tier_only_copies_and_never_touches_wechat`、`no_non_auto_tier_ever_auto_sends`、

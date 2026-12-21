@@ -605,7 +605,7 @@ fn deliver_copy(candidate_id: &str) -> DeliveryReceipt {
     };
     match chatservant_capture::inject::copy_text(&text) {
         Ok(()) => DeliveryReceipt::Copied,
-        Err(e) => DeliveryReceipt::Failed(format!("复制到剪贴板失败：{e}（没有碰微信）")),
+        Err(e) => DeliveryReceipt::Failed(format!("复制到剪贴板失败：{e}")),
     }
 }
 
