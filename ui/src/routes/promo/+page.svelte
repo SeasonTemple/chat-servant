@@ -18,9 +18,9 @@
   const rows = (list: string[]) => list.map((s) => s.split('|'));
 
   const EXE_URL =
-    'https://github.com/SeasonTemple/chat-servant/releases/download/v0.2.1/chat-servant_0.2.1_x64-setup.exe';
+    'https://github.com/SeasonTemple/chat-servant/releases/download/v0.2.2/chat-servant_0.2.2_x64-setup.exe';
   const MSI_URL =
-    'https://github.com/SeasonTemple/chat-servant/releases/download/v0.2.1/chat-servant_0.2.1_x64_en-US.msi';
+    'https://github.com/SeasonTemple/chat-servant/releases/download/v0.2.2/chat-servant_0.2.2_x64_en-US.msi';
 
   const basePrefix =
     typeof window !== 'undefined' && window.location.pathname.startsWith('/chat-servant')
@@ -90,7 +90,7 @@
       <a href="#stage" class="brand">
         <span class="brand-seal">言侍</span>
         <strong>{t('桌面单聊手笺', 'chat-servant')}</strong>
-        <code>{t('v0.2.1 · 源码可见', 'v0.2.1 · BSL-1.1')}</code>
+        <code>{t('v0.2.2 · 源码可见', 'v0.2.2 · BSL-1.1')}</code>
       </a>
       <nav class="topnav" aria-label="Page sections">
         <a href="#stage">{t('演示台', 'Stage')}</a>
