@@ -20,8 +20,21 @@
   let { tier = $bindable(), onchange }: Props = $props();
 
   const TIERS: { id: Tier; label: string; hint: string }[] = [
-    { id: 'Manual', label: '只填入', hint: '默认。填进输入框，停在光标处，不发送。' },
-    { id: 'Auto', label: '自动发送', hint: '点一下就填入并发送，不再二次确认。' },
+    {
+      id: 'Copy',
+      label: '仅复制',
+      hint: '默认（手动档）。只把候选复制到剪贴板，不碰微信；由你自己粘贴、自己发送。',
+    },
+    {
+      id: 'Manual',
+      label: '只填入',
+      hint: '会模拟键鼠把候选填进微信输入框，停在光标处，不发送。',
+    },
+    {
+      id: 'Auto',
+      label: '自动发送',
+      hint: '点一下就填入并发送，不再二次确认。只填入 / 自动发送会模拟操作微信，微信已公告打击自动化外挂，存在封号风险。',
+    },
   ];
 
   /** 给 `SegSlider` 的只有 id + label；hint 由下面的 `<p>` 单独渲染。 */

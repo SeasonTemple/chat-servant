@@ -254,6 +254,7 @@
   ];
 
   const TIERS = [
+    { key: 'Copy', label: '仅复制' },
     { key: 'Manual', label: '只填入' },
     { key: 'Auto', label: '自动发送' },
   ];

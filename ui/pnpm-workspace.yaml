@@ -28,5 +28,11 @@ minimumReleaseAgeExclude:
 # ⇒ 只能把 minimatch 全树 override 到 >=11.0.1（minimatch 9→11 对这些
 #   纯字符串匹配用法是向后兼容的：9/10/11 的 API 都是 makeRe/minimatch）。
 overrides:
-  minimatch: '>=11.0.1'
-  glob: '>=14.0.2'
+  # 2026-12-21：npm audit 公告升级到各包的最小修复版（原先锁的 11.0.3 / 14.0.3 中招）。
+  minimatch: '>=11.0.8'
+  glob: '>=14.0.6'
+  # 其余三条是 eslint 链上的传递依赖，上游声明范围还没跟到修复版，只能 override：
+  # cross-spawn GHSA-ghv9-86vm-4v8m / GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f（>=7.1.1）；
+  # semver GHSA-rfgr-cjwv-66j6（>=7.8.6）。
+  cross-spawn: '>=7.1.1'
+  semver: '>=7.8.6'

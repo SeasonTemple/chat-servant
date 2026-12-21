@@ -329,7 +329,9 @@ pub enum Provider {
     Anthropic,
     /// MiniMax，走 **OpenAI 兼容**接口（2026-10-23 实测
     /// `MiniMax-M3.1-Flash` 在 `https://api.minimaxi.com/v1/chat/completions`
-    /// 返回 HTTP 200 并正常回话；清单里其余名字当天也逐个真调过）。
+    /// 返回 HTTP 200 并正常回话；**2026-12-21 用本机 M Plan 订阅 Key 复测并同步清单**：
+    /// `MiniMax-M3.1-Flash` / `DeepSeek-Flash` / `MiniMax-M4` / `MiniMax-M3`
+    /// 逐个 HTTP 200；订阅里的 DeepSeek V4.1 Flash 真实模型 ID 是 `DeepSeek-Flash`）。
     ///
     /// ⚠ **上游会下线模型名**：老的 `abab6.5s-chat` 在 2026-10-23 已经
     /// 404（"is no longer available"）⇒ 清单是**快照**，不是永久有效的。
@@ -587,32 +589,33 @@ impl Provider {
             ],
             Self::OpenAi => &["gpt-4o-mini"],
             Self::Anthropic => &["claude-sonnet-5"],
-            // ⚠ 2026-10-23：MiniMax 这一栏**整条换过**。
+            // ⚠ 2026-12-21：按 MiniMax M Plan 订阅当前提供的模型同步过一版。
+            // 用本机凭据管理器里那把订阅 Key（`chat-servant/llm/minimax`）真调
+            // `GET/POST https://api.minimaxi.com/v1/...`：下面 4 个名字全部
+            // HTTP 200 且正常回话；`api.minimax.cn/v1` 同样可达、同一份清单。
             //
-            // 原来只有 `abab6.5s-chat` 一个名字，而上游已经把它下线了：
-            // 真机日志写着「上游返回 404：The model "abab6.5s-chat" is no
-            // longer available.」⇒ **判断与起草两次调用全废**
-            // ⇒ 面板上永远是 0 候选。
+            // · 订阅里的 DeepSeek V4.1 Flash，**真实模型 ID 是 `DeepSeek-Flash`**
+            //   （官方模型对比表与模型列表一致）。按宣传语写成
+            //   `DeepSeek-V4.1-Flash` 真调返回 400 `unknown model` ⇒ 别放它进来。
+            // · `MiniMax-M4-Highspeed` 只对按量付费开放；用订阅 Key 真调也是
+            //   400 `unknown model` ⇒ 不进这份订阅清单。
+            // · `MiniMax-M2.5` / `M2.7` 系列已按官方公告下线（M Plan 旧名路由到
+            //   M3.1 Flash），旧清单里那 4 个名字移除，不再让界面假装仍可选。
+            // · 更早的 `abab6.5s-chat` 已 404（2026-10-23 实测），继续禁止放回。
             //
-            // 下面这 6 个名字**当天逐个真调过**
-            // （`https://api.minimaxi.com/v1/chat/completions` 返回 HTTP 200
-            // 且正常回话）。
+            // ⚠⚠ 上游的 `/v1/models` 仍只是候选：2026-10-23 实测它列过真调 404 的
+            // 旧名；所以新增/删除名字**都要先真调一次**。
             //
-            // ⚠⚠ **上游的 `/v1/models` 清单会说谎**：它列出来的
-            // `MiniMax-M2` / `M2.1` / `M2.1-highspeed` 三个，
-            // 真调**全是 404** ⇒ **只有真调才算数**，清单只是候选。
-            //
-            // ⚠ 默认取 `MiniMax-M3.1-Flash`：它与 `M2.7-highspeed` 一样，
-            // 把思考放进**独立字段**（`reasoning_content`）⇒ `content` 里
-            // 就是干净的 JSON。旗舰那几个（M3 / M2.7 / M2.5）把
-            // `<think>…</think>` 塞在 `content` 开头 ⇒ 靠 [`strip_think`] 剥。
+            // ⚠ 默认仍取 `MiniMax-M3.1-Flash`：它与 `DeepSeek-Flash` / `MiniMax-M4`
+            // 一样把思考放进独立字段 `reasoning_content`（2026-12-21 实测），
+            // `content` 是干净的；M4 更重、消耗周额度更快，不换默认以免改变每轮
+            // 延迟与额度账。老 `MiniMax-M3` 等把 ` thinking…</think>` 塞进
+            // `content` 的，靠 [`strip_think`] 剥。
             Self::MiniMax => &[
                 "MiniMax-M3.1-Flash",
+                "DeepSeek-Flash",
+                "MiniMax-M4",
                 "MiniMax-M3",
-                "MiniMax-M2.7",
-                "MiniMax-M2.7-highspeed",
-                "MiniMax-M2.5",
-                "MiniMax-M2.5-highspeed",
             ],
             // ↓↓ 抄自文档，未实测；清单只是给界面一个候选，不构成「验过」。
             Self::DeepSeek => &["deepseek-chat"],
@@ -2207,11 +2210,12 @@ pub fn strip_code_fence(raw: &str) -> String {
 /// （[`HttpReasoner::ask_json`]）⇒ 前面多一段 `<think>` 就**解析失败**
 /// ⇒ 起草空候选 ⇒ 面板上什么也没有，而且日志里只有一句「响应解析失败」。
 ///
-/// ## 有一个模型不一样
+/// ## 有些模型不一样
 ///
-/// `MiniMax-M3.1-Flash` 与 `M2.7-highspeed` 把思考放进**独立字段**
-/// `reasoning_content`，`content` 里就是干净的 JSON ⇒ 不必剥。
-/// 剥了也不影响它们（没有 `<think>` 就不动）。
+/// `MiniMax-M3.1-Flash`、`DeepSeek-Flash`、`MiniMax-M4` 把思考放进**独立字段**
+/// `reasoning_content`（2026-12-21 订阅 Key 实测），`content` 里就是干净的文本 ⇒
+/// 不必剥。剥了也不影响它们（没有 ` thinking` 就不动）。保留这一段是因为
+/// 旧模型 / 自定义端点仍可能把 ` thinking…</think>` 直接塞进 `content`。
 ///
 /// ## 没闭合怎么办
 ///
@@ -2598,7 +2602,7 @@ mod tests {
         );
     }
 
-    /// **清单里每个名字都得是今天真调得通的**（2026-10-23 实测）。
+    /// **清单里每个名字都得是今天真调得通的**（2026-12-21 用本机 M Plan 订阅 Key 复测）。
     ///
     /// ⚠ 上游的 `/v1/models` **会说谎**：它列出的 `MiniMax-M2` / `M2.1` /
     /// `M2.1-highspeed` 真调全是 404 ⇒ 「清单里有」不等于「能用」。
@@ -2607,11 +2611,9 @@ mod tests {
     fn the_minimax_list_only_holds_models_that_answered() {
         let expected = [
             "MiniMax-M3.1-Flash",
+            "DeepSeek-Flash",
+            "MiniMax-M4",
             "MiniMax-M3",
-            "MiniMax-M2.7",
-            "MiniMax-M2.7-highspeed",
-            "MiniMax-M2.5",
-            "MiniMax-M2.5-highspeed",
         ];
         assert_eq!(
             Provider::MiniMax.models(),
@@ -2625,6 +2627,35 @@ mod tests {
             Provider::MiniMax.models().contains(&d),
             "默认模型名 {d} 不在清单里"
         );
+    }
+
+    /// **订阅里的 DeepSeek 模型真实 ID 是 `DeepSeek-Flash`，不是宣传语里的长名。**
+    ///
+    /// 2026-12-21 用本机 M Plan 订阅 Key 真调：
+    /// · `DeepSeek-Flash` → HTTP 200（思考在独立字段 `reasoning_content`）；
+    /// · `DeepSeek-V4.1-Flash` / `deepseek-v4.1-flash` → 400 `unknown model`；
+    /// · `MiniMax-M4-Highspeed` → 400 `unknown model`（仅按量付费开放）；
+    /// · `MiniMax-M2.7` / `MiniMax-M2.5` 旧名不再可选（官方已公告下线/路由）。
+    #[test]
+    fn deepseek_flash_is_the_subscription_model_id_not_the_headline_label() {
+        let models = Provider::MiniMax.models();
+        assert!(
+            models.contains(&"DeepSeek-Flash"),
+            "订阅承诺的 DeepSeek 模型必须可选：{models:?}"
+        );
+        assert!(Provider::MiniMax.accepts_model("DeepSeek-Flash"));
+        for dead in [
+            "DeepSeek-V4.1-Flash",
+            "deepseek-v4.1-flash",
+            "MiniMax-M4-Highspeed",
+            "MiniMax-M2.7",
+            "MiniMax-M2.5-highspeed",
+        ] {
+            assert!(
+                !Provider::MiniMax.accepts_model(dead),
+                "{dead:?} 在 2026-12-21 的订阅 Key 实测里不是可用模型（400 unknown model 或已下线），别放进清单"
+            );
+        }
     }
 
     /// **思考块必须剥掉**（2026-10-23 实测的形态）。

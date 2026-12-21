@@ -399,7 +399,7 @@ pub struct LoopConfig {
     pub token_budget: TokenBudget,
     /// 图片外发总闸。**默认关**——见 [`ImagesOut`]。
     pub images_out: ImagesOut,
-    /// 发送档位。**默认 Manual**，Rust 侧唯一事实来源。
+    /// 发送档位。**默认 Copy**（仅复制，不碰微信），Rust 侧唯一事实来源。
     pub tier: TierCell,
     /// **只对这个会话动手。** 空串 = 不锁（锁不住就先不推理，比对错人安全）。
     ///
@@ -719,9 +719,9 @@ impl ImagesOut {
 ///
 /// ## 「会话结束回落」目前只做到哪一步
 ///
-/// 硬约束第 5 条要求「会话结束自动回落到 `Manual`」。现在实际做到的是
+/// 硬约束第 5 条要求「会话结束自动回落到最低档 `Copy`」。现在实际做到的是
 /// **应用重启即回落**——档位只存在内存里，没有落盘，所以关掉再开必然是
-/// `Manual`。
+/// `Copy`。
 ///
 /// **「切换到另一个聊天会话时回落」没有实现**，因为多会话路由本身还没做
 /// （见 `SESSION` 常量的说明）。这里写清楚现状，免得后来的人以为已经覆盖了。
@@ -729,7 +729,7 @@ impl ImagesOut {
 /// ## 为什么档位不能待在前端
 ///
 /// 硬约束第 5 条：「升档必须是显式的、可回退的、会话结束自动回落到
-/// `Manual` 的操作」。这三条全都要求档位由**程序**持有：
+/// `Copy` 的操作」。这三条全都要求档位由**程序**持有：
 ///
 /// - 早先 `tier` 是前端 `$state`，而设置页和主面板**各有一份**。
 ///   用户在设置里选 Auto，主面板还是 Manual——设置页那个开关
@@ -743,22 +743,23 @@ impl ImagesOut {
 pub struct TierCell(Arc<std::sync::atomic::AtomicU8>);
 
 impl TierCell {
-    /// 启动时一律 `Manual`——硬约束第 5 条「默认档最低」。
-    pub fn default_manual() -> Self {
+    /// 启动时一律 `Copy`（仅复制，连微信都不碰）——硬约束第 5 条「默认档最低」。
+    pub fn default_copy() -> Self {
         Self(Arc::new(std::sync::atomic::AtomicU8::new(
-            chatservant_core::dispatch::Dispatch::Manual as u8,
+            chatservant_core::dispatch::Dispatch::Copy as u8,
         )))
     }
 
     pub fn get(&self) -> chatservant_core::dispatch::Dispatch {
         match self.0.load(Ordering::Relaxed) {
-            1 => chatservant_core::dispatch::Dispatch::Auto,
-            // **未知一律当 Manual。** 解析失败就升档是最危险的默认值。
+            1 => chatservant_core::dispatch::Dispatch::Manual,
+            2 => chatservant_core::dispatch::Dispatch::Auto,
+            // **未知一律当 Copy。** 解析失败就升档是最危险的默认值。
             //
-            // 编码 `2` 曾经是 2026-10-13 取消、2026-10-15 又请回来的第三档，
-            //   它从来不是现行两档的任何一个，所以落进 `_` ⇒ 读成 **Manual（最低档）**，
-            //   而不是 panic 或升档——这是失败时唯一正确的方向。
-            _ => chatservant_core::dispatch::Dispatch::Manual,
+            // 2026-12-21 新增最低档 `Copy` 后编码整体顺延：0=Copy、1=Manual、2=Auto。
+            // 格子在内存里，不落盘；任何别的值（含存坏了的值）都落进 `_` ⇒
+            // 读成 **Copy（最低档）**，而不是 panic 或升档——这是失败时唯一正确的方向。
+            _ => chatservant_core::dispatch::Dispatch::Copy,
         }
     }
 
@@ -2458,19 +2459,22 @@ mod tests {
     //   所以逐条都要能自证会响。删测试比没有测试更糟——
     //   它会让下一个人以为这里没有判断。
 
-    /// 只填入档**永远不许自动发**。哪怕所有条件都满足。
+    /// **非自动档（Copy / Manual）永远不许自动发**。哪怕所有条件都满足。
     ///
-    /// 这是整个护栏的地基：`Manual` 是默认档，程序在默认状态下
-    /// 绝不能替人说话。
+    /// 这是整个护栏的地基：`Copy` 是默认档，程序在默认状态下
+    /// 连微信都不碰，更绝不能替人说话；`Manual` 也只填不发。
     #[test]
-    fn the_fill_only_tier_never_auto_sends() {
+    fn no_non_auto_tier_ever_auto_sends() {
+        use chatservant_core::dispatch::Dispatch;
         let g = AutoGate::default();
-        for waited in [0, 1, 10, 1_000, 100_000] {
-            let now = std::time::Instant::now() + std::time::Duration::from_secs(waited);
-            assert!(
-                g.may_auto_send(false, now).is_err(),
-                "只填入档在等了 {waited} 秒之后仍然自动发了"
-            );
+        for tier in [Dispatch::Copy, Dispatch::Manual] {
+            for waited in [0, 1, 10, 1_000, 100_000] {
+                let now = std::time::Instant::now() + std::time::Duration::from_secs(waited);
+                assert!(
+                    g.may_auto_send(tier == Dispatch::Auto, now).is_err(),
+                    "{tier} 档在等了 {waited} 秒之后仍然自动发了"
+                );
+            }
         }
     }
 
@@ -4375,11 +4379,11 @@ mod tests {
         assert!(!in_settings.get(), "关闭也要能同步回去");
     }
 
-    /// **档位启动时必须是 Manual。** 硬约束第 5 条「默认档最低」。
+    /// **档位启动时必须是 Copy（仅复制，不碰微信）。** 硬约束第 5 条「默认档最低」。
     #[test]
-    fn the_tier_starts_at_manual() {
+    fn the_tier_starts_at_copy() {
         use chatservant_core::dispatch::Dispatch;
-        assert_eq!(TierCell::default_manual().get(), Dispatch::Manual);
+        assert_eq!(TierCell::default_copy().get(), Dispatch::Copy);
     }
 
     /// **重锁必须清掉历史与摘要**——否则跨会话串味。
@@ -4469,11 +4473,11 @@ mod tests {
     /// 设置页与主面板**共用同一个档位**。
     ///
     /// 早先 `tier` 是前端 `$state`、两个页面各一份：用户在设置里选高档，
-    /// 主面板还是 Manual。那个开关是个**完全不起作用的死控件**。
+    /// 主面板还是 Copy。那个开关是个**完全不起作用的死控件**。
     #[test]
     fn the_tier_is_shared_across_windows() {
         use chatservant_core::dispatch::Dispatch;
-        let cell = TierCell::default_manual();
+        let cell = TierCell::default_copy();
         let settings = cell.clone();
         settings.set(Dispatch::Auto);
         assert_eq!(cell.get(), Dispatch::Auto, "设置页升档，主面板必须看到");
@@ -4526,15 +4530,15 @@ mod tests {
         );
     }
 
-    /// 认不出来的档位一律降回 Manual。硬约束第 5 条「程序自己不会升档」——
+    /// 认不出来的档位一律降回 Copy（最低档）。硬约束第 5 条「程序自己不会升档」——
     /// 一个存坏了的格子值只能降回最低档，绝不能被解释成别的档。
     #[test]
-    fn an_unrecognised_tier_value_falls_back_to_manual() {
+    fn an_unrecognised_tier_value_falls_back_to_copy() {
         use chatservant_core::dispatch::Dispatch;
-        let cell = TierCell::default_manual();
+        let cell = TierCell::default_copy();
         // 直接往格子里塞一个不存在的编码，模拟存坏的值。
         cell.0.store(200, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(cell.get(), Dispatch::Manual, "认不出来的档位一律当最低档");
+        assert_eq!(cell.get(), Dispatch::Copy, "认不出来的档位一律当最低档");
     }
 
     /// **闸认的是头带像素，不是 OCR 文字。**

@@ -122,5 +122,5 @@
   "ocr_calls": 7,
   "error": "抓不到微信窗口：OCR 没找到消息区",
   "phase": "failed",
-  "tier": "Manual"
+  "tier": "Copy"
 }

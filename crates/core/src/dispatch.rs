@@ -16,26 +16,32 @@
 //!
 //! 程序的任何内部状态变化——失败、超时、回读对不上——**都不能**把档位
 //! 升上去或降下去。档位只被两个东西改：人的显式操作，和会话结束。
-//! 会话结束一律回落到 [`Dispatch::Manual`]，不管之前在哪一档。
+//! 会话结束一律回落到 [`Dispatch::Copy`]，不管之前在哪一档。
 //!
-//! ## 档位集合为什么是这两档（2026-10-15 改）
+//! ## 档位集合为什么是这三档（2026-12-21 改）
 //!
 //! **历史走过的三档**是 `Manual` → `Confirm` → `Auto`（填入即发、不打断）。
 //! 2026-10-13 曾整档取消 `Auto`，理由是它与 `Confirm` 的差别只是
 //! 「少一次点击」，而那一次点击正是硬约束第 5 条的闸门。
-//!
 //! 2026-10-15 **用户重新拍板：砍掉的是 `Confirm`，`Auto` 回来。**
-//! 现行两档：
 //!
-//! - [`Dispatch::Manual`]——只填入输入框，停在光标处。**默认档**。
-//! - [`Dispatch::Auto`]——**点一下就填入并发送，没有第二次确认**。
+//! 2026-12-21 **用户要求新增最低档 `Copy`（手动档）**：微信安全中心
+//! 2026-12-03《针对在微信使用「外挂」行为的打击公告》明确禁止用模拟按键、
+//! 自动化脚本操控微信（典型情形列了「自动回复」）。原来最低的 `Manual`
+//! 仍会模拟键鼠把候选填进微信输入框 ⇒ 仍然是在操控微信。新档只把候选
+//! 正文复制到本机剪贴板，**完全不找微信窗口、不模拟键鼠、不碰输入框**，
+//! 由人自己粘贴、自己发送。现行三档（由低到高）：
 //!
-//! **这拆掉了「发送前必须再问一次」那道闸**，是安全模型的实质变更，
-//! 不是排版改动。守卫测试相应地不再是「没有哪一档会不问就发」
-//! （`no_tier_sends_without_asking` 已随之删除），而是
-//! [`Dispatch`] 只允许这两档、且升档只能由人触发。
+//! - [`Dispatch::Copy`]——**仅复制候选到剪贴板**，不碰微信。**默认档**。
+//! - [`Dispatch::Manual`]——只填入输入框，停在光标处（会模拟键鼠）。
+//! - [`Dispatch::Auto`]——**点一下就填入并发送，没有第二次确认**（会模拟键鼠）。
 //!
-//! **`Auto` 档只保证「回落到 `Manual`」，不保证「发得对」。**
+//! **`Auto` 仍然拆掉了「发送前必须再问一次」那道闸**，是安全模型的实质变更，
+//! 不是排版改动。守卫测试不再断言「没有哪一档会不问就发」
+//! （`no_tier_sends_without_asking` 已随 `Confirm` 删除），而是
+//! [`Dispatch`] 只允许这三档、且升档只能由人触发；默认档现在连微信都不碰。
+//!
+//! **`Auto` 档只保证「回落到 `Copy`」，不保证「发得对」。**
 //! 概率是模型的自评，不是校准过的真实性；降级候选（`blind`）的概率更不可信。
 //! 「挑最高置信度那条自动发」这条策略的局限见
 //! `ui/src-tauri/src/watch.rs` 里自动发送那段注释。
@@ -73,6 +79,12 @@ pub enum DeliveryReceipt {
     /// （在它出现之前，`fill_and_send` 是反过来拿 `PossiblySent` 当这个信号，
     /// 于是同一个错误同时污染了「仅填入」的提示和 `Auto` 档的判据）。
     Filled,
+    /// **候选正文已经复制到本机剪贴板——没有碰微信、没有填入、没有发送。**
+    ///
+    /// 2026-12-21 新增，对应最低档 [`Dispatch::Copy`]（手动档）。它证明的
+    /// 只是「剪贴板写入后回读与候选原文一致」，不是「微信收到了」。
+    /// 重放它只会再覆盖一次剪贴板，但这件事一次就做完了 ⇒ 终态，不再重试。
+    Copied,
     /// 可能已经发了——**禁止自动重放**。
     PossiblySent,
     /// 明确失败，可按退避重试。
@@ -109,6 +121,7 @@ impl DeliveryReceipt {
             Self::NotSent => "确定没发，可以重试",
             Self::Sent => "已送达并回读验证",
             Self::Filled => "已填进输入框并停在光标处——没有发出去，要发你自己按回车",
+            Self::Copied => "已复制到剪贴板——没有碰微信，自己去粘贴发送",
             Self::PossiblySent => "可能已经发出去了——不再自动重放，请自己看一眼聊天窗口",
             Self::Failed(_) => "明确失败，可以按退避重试",
             Self::TimedOut => "回读超时，按「可能已发送」对待——不再自动重放",
@@ -116,31 +129,36 @@ impl DeliveryReceipt {
     }
 }
 
-/// 发送档位。**默认且终态最低是 `Manual`。**
+/// 发送档位。**默认且终态最低是 `Copy`（手动档：仅复制）。**
 ///
-/// **只有两档**（2026-10-15 用户拍板，砍掉的是 `Confirm`）：
-/// `Manual` 只填入、`Auto` 点一下就填入并发送。见模块文档。
+/// **只有三档**（2026-12-21 起；2026-10-15 砍掉了 `Confirm`）：
+/// `Copy` 只复制到剪贴板、`Manual` 只填入输入框、`Auto` 点一下就填入并发送。
+/// 见模块文档。
 ///
-/// `Auto` **会在不二次确认的情况下发出去**。这是显式选择的结果，
-/// 守卫是 [`Dispatch::ALL`] 恰好两项与 `the_tier_set_is_exactly_two_and_named`。
+/// `Manual` 与 `Auto` 会**模拟键鼠操作微信**；微信安全中心 2026-12-03 公告
+/// 已明确把这类自动化列为外挂打击对象，有封号风险，所以默认档降到连微信
+/// 都不碰的 `Copy`。`Auto` **会在不二次确认的情况下发出去**，
+/// 守卫是 [`Dispatch::ALL`] 恰好三项与 `the_tier_set_is_exactly_three_and_named`。
 ///
-/// 变体顺序即档位高低：靠前的更低。`Default` 落在 `Manual` 上，
+/// 变体顺序即档位高低：靠前的更低。`Default` 落在 `Copy` 上，
 /// `#[derive(Default)]` 只能在末位变体上生效（现在是 `Auto`），
 /// 所以必须手写。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Dispatch {
-    /// 只填入输入框，停在光标处。默认值，会话结束回落到此档。
+    /// 只把候选正文复制到本机剪贴板，**完全不碰微信**。默认值，会话结束回落到此档。
+    Copy,
+    /// 只填入输入框，停在光标处。会模拟键鼠操作微信。
     Manual,
     /// 填入并发送。**没有第二次确认**——人点一次，就发出去了。
     Auto,
 }
 
 impl Default for Dispatch {
-    /// `Manual`——**最低档**。派生实现会默认到末位（`Auto`），
+    /// `Copy`——**最低档**。派生实现会默认到末位（`Auto`），
     /// 而这里宁可手写也不要那个默认值：万一将来再加一档，
     /// 派生实现会**静默地把默认档升上去**，而默认档必须是最低的那档。
     fn default() -> Self {
-        Self::Manual
+        Self::Copy
     }
 }
 
@@ -152,13 +170,14 @@ impl Dispatch {
     /// IPC 校验都从这里取，而不是各自写一份 `match`。
     ///
     /// 加一档的话**这个数组必须同步改**——
-    /// `the_tier_set_is_exactly_two_and_named` 会在你忘了改的时候红。
-    pub const ALL: [Dispatch; 2] = [Dispatch::Manual, Dispatch::Auto];
+    /// `the_tier_set_is_exactly_three_and_named` 会在你忘了改的时候红。
+    pub const ALL: [Dispatch; 3] = [Dispatch::Copy, Dispatch::Manual, Dispatch::Auto];
 }
 
 impl fmt::Display for Dispatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Copy => "Copy（仅复制）",
             Self::Manual => "Manual（仅填入）",
             Self::Auto => "Auto（自动发送）",
         })
@@ -228,10 +247,10 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// 永远是 `Manual`。没有「默认 Auto」这种东西。
+    /// 永远是 `Copy`（最低档，连微信都不碰）。没有「默认 Auto」这种东西。
     pub fn new() -> Self {
         Self {
-            tier: Dispatch::Manual,
+            tier: Dispatch::Copy,
         }
     }
 
@@ -245,9 +264,9 @@ impl Dispatcher {
         self.tier = tier;
     }
 
-    /// 会话结束。**一律回落到 `Manual`**，不管之前在哪一档。
+    /// 会话结束。**一律回落到 `Copy`**，不管之前在哪一档。
     pub fn end_session(&mut self) {
-        self.tier = Dispatch::Manual;
+        self.tier = Dispatch::Copy;
     }
 
     /// 上一次投递结果是 `receipt`、已经重试了 `attempt` 次 → 下一步。
@@ -290,7 +309,7 @@ impl Dispatcher {
 }
 
 impl Default for Dispatcher {
-    /// 与 `new()` 同义：默认档 `Manual`。`Dispatcher` 没有别的默认构造。
+    /// 与 `new()` 同义：默认档 `Copy`。`Dispatcher` 没有别的默认构造。
     fn default() -> Self {
         Self::new()
     }
@@ -385,27 +404,28 @@ mod tests {
         assert!(b.explain().contains("超时"));
     }
 
-    /// 会话结束一定回落到 Manual，不管之前在哪一档。
+    /// 会话结束一定回落到 Copy（最低档），不管之前在哪一档。
     #[test]
-    fn ending_a_session_always_falls_back_to_manual() {
+    fn ending_a_session_always_falls_back_to_copy() {
         for tier in Dispatch::ALL {
             let mut d = Dispatcher::new();
             d.set_tier(tier);
             d.end_session();
-            assert_eq!(d.tier(), Dispatch::Manual, "{tier} 档结束会话后应回落");
+            assert_eq!(d.tier(), Dispatch::Copy, "{tier} 档结束会话后应回落");
         }
     }
 
     /// 默认档就是最低档。没有「默认高档」这种东西。
     #[test]
     fn the_default_tier_is_the_lowest_one() {
-        assert_eq!(Dispatcher::new().tier(), Dispatch::Manual);
-        assert_eq!(Dispatch::default(), Dispatch::Manual);
+        assert_eq!(Dispatcher::new().tier(), Dispatch::Copy);
+        assert_eq!(Dispatch::default(), Dispatch::Copy);
     }
 
     /// **档位集合是硬约束，不是实现细节。**
     ///
-    /// 2026-10-15 用户拍板砍掉 `Confirm`、恢复 `Auto`（模块文档有完整来龙去脉）。
+    /// 2026-10-15 用户拍板砍掉 `Confirm`、恢复 `Auto`（模块文档有完整来龙去脉）；
+    /// 2026-12-21 用户拍板新增最低档 `Copy`（手动档：仅复制到剪贴板）。
     /// 这条测试是「档位没有悄悄长回来」的唯一守卫。
     ///
     /// 为什么单列一条：加一档是一个**看起来很小**的改动——
@@ -413,20 +433,23 @@ mod tests {
     /// 每一处都编译得过、每处都合理。而「不该有第三档」这件事
     /// **没有任何编译器会提醒**，它散在规范里、散在 `AGENTS.md` 里。
     #[test]
-    fn the_tier_set_is_exactly_two_and_named() {
+    fn the_tier_set_is_exactly_three_and_named() {
         let ids: Vec<String> = Dispatch::ALL.iter().map(|d| d.to_string()).collect();
         assert_eq!(
             ids,
             vec![
+                "Copy（仅复制）".to_string(),
                 "Manual（仅填入）".to_string(),
                 "Auto（自动发送）".to_string()
             ],
-            "档位集合变了。2026-10-15 的决定是「砍 Confirm、留 Auto」；\
-             要加回来先去改 docs/设计规范.md §10 第 3b 条与根 AGENTS.md 硬约束第 5 条"
+            "档位集合变了。2026-12-21 的决定是「新增最低档 Copy（手动档：仅复制），保留 Manual / Auto」；\
+             要改档位集合先去改 docs/设计规范.md §10 第 3b 条与根 AGENTS.md 硬约束第 5 条"
         );
-        assert_eq!(Dispatch::ALL.len(), 2);
+        assert_eq!(Dispatch::ALL.len(), 3);
         // 最低档必须排在最前 —— `Ord` 派生的比较方向依赖这一点。
+        assert!(Dispatch::Copy < Dispatch::Manual);
         assert!(Dispatch::Manual < Dispatch::Auto);
+        assert!(Dispatch::Copy < Dispatch::Auto);
     }
 
     /// **`Auto` 档会在不二次确认的情况下发出去——这条是已知的、被接受的。**
@@ -440,9 +463,9 @@ mod tests {
     /// 留着一条恒假的测试比删掉更糟：它会让人以为闸还在。
     ///
     /// 现在替代它守安全模型的是这三条：
-    /// · [`the_tier_set_is_exactly_two_and_named`]——档位集合恰好两档；
-    /// · [`the_default_tier_is_the_lowest_one`]——默认档是最不危险的那档；
-    /// · [`ending_a_session_always_falls_back_to_manual`]——会话结束自动回落。
+    /// · [`the_tier_set_is_exactly_three_and_named`]——档位集合恰好三档；
+    /// · [`the_default_tier_is_the_lowest_one`]——默认档是最不危险的那档（仅复制、不碰微信）；
+    /// · [`ending_a_session_always_falls_back_to_copy`]——会话结束自动回落到最低档。
     ///
     /// **它们合起来仍不保证「发得对」**，那是 `Auto` 档的定义本身。
     /// 「挑最高置信度自动发」的局限见 `watch.rs` 里自动发送那段注释。
@@ -451,13 +474,17 @@ mod tests {
         // 这条测试存在的意义是**把已经改掉的事实写在代码里**，
         // 免得下一个读代码的人以为还有一道「必须确认」的闸。
         assert!(
-            matches!(Dispatch::ALL[1], Dispatch::Auto),
+            matches!(Dispatch::ALL[2], Dispatch::Auto),
             "最高档必须是 Auto——它是唯一会不问就发的那档"
         );
-        // 而最低档必须只填入：默认状态下程序不会替人说话。
+        // 而最低档必须连微信都不碰：默认状态下程序只把候选放到剪贴板。
         assert!(
-            matches!(Dispatch::ALL[0], Dispatch::Manual),
-            "最低档必须是 Manual"
+            matches!(Dispatch::ALL[0], Dispatch::Copy),
+            "最低档必须是 Copy（仅复制，不碰微信）"
+        );
+        assert!(
+            matches!(Dispatch::ALL[1], Dispatch::Manual),
+            "中间档必须是 Manual（仅填入，不发送）"
         );
     }
 
@@ -492,6 +519,7 @@ mod tests {
             // 不确定发没发出去的 ⇒ 一次都不许重试，**任何档位都一样**
             for receipt in [
                 DeliveryReceipt::Sent,
+                DeliveryReceipt::Copied,
                 DeliveryReceipt::TimedOut,
                 DeliveryReceipt::PossiblySent,
             ] {
@@ -506,7 +534,7 @@ mod tests {
 
     /// 人工确认之前，重试一次都不许发生。
     ///
-    /// 「停下等人工」在两档之下的具体形态是 [`Next::Halt`]。
+    /// 「停下等人工」在三档之下的具体形态是 [`Next::Halt`]。
     #[test]
     fn no_retry_happens_after_a_halt() {
         let mut d = Dispatcher::new();
@@ -553,12 +581,13 @@ mod tests {
     /// 升档只能由人触发。程序的状态变化一律不许升档。
     ///
     /// 顺带覆盖**降档**：`next()` 是 `&self`，它**没有任何办法**改档位——
-    /// 这一点由签名保证，而这条测试把「从两档各出发」都走一遍，
+    /// 这一点由签名保证，而这条测试把「从三档各出发」都走一遍，
     /// 防止将来有人给 `next` 加个 `&mut self` 就悄悄改了档。
     #[test]
     fn the_program_never_raises_its_own_tier() {
         let receipts = [
             DeliveryReceipt::Sent,
+            DeliveryReceipt::Copied,
             DeliveryReceipt::NotSent,
             DeliveryReceipt::Failed("x".into()),
             DeliveryReceipt::TimedOut,
@@ -591,6 +620,7 @@ mod tests {
             (DeliveryReceipt::Failed("x".into()), 0u32),
             (DeliveryReceipt::PossiblySent, 0),
             (DeliveryReceipt::Sent, 0),
+            (DeliveryReceipt::Copied, 0),
             (DeliveryReceipt::TimedOut, 0),
             (DeliveryReceipt::NotSent, 0),
         ] {
@@ -606,7 +636,24 @@ mod tests {
         assert!(DeliveryReceipt::NotSent.replay_safe());
         assert!(DeliveryReceipt::Failed("x".into()).replay_safe());
         assert!(!DeliveryReceipt::Sent.replay_safe());
+        assert!(!DeliveryReceipt::Copied.replay_safe());
         assert!(!DeliveryReceipt::PossiblySent.replay_safe());
         assert!(!DeliveryReceipt::TimedOut.replay_safe());
+    }
+
+    /// **仅复制档的回执不能谎称「可能已发送」，也不能让人去查微信。**
+    #[test]
+    fn copied_is_terminal_and_says_it_never_touched_wechat() {
+        let mut d = Dispatcher::new();
+        d.set_tier(Dispatch::Copy);
+        let n = d.next(DeliveryReceipt::Copied, 0);
+        assert!(
+            matches!(n, Next::Halt { .. }),
+            "Copied 是终态，不该自动重试：{n:?}"
+        );
+        let said = n.explain();
+        assert!(said.contains("已复制到剪贴板"), "{said}");
+        assert!(said.contains("没有碰微信"), "{said}");
+        assert!(!said.contains("可能已经发出去了"), "{said}");
     }
 }

@@ -78,6 +78,26 @@ pub fn roundtrip(text: &str) -> Result<String, String> {
     roundtrip_locked(text)
 }
 
+/// **仅把文本写入本机剪贴板并回读校验**——不找微信窗口、不抢焦点、不模拟键鼠。
+///
+/// 这是最低档 [`chatservant_core::dispatch::Dispatch::Copy`]（手动档：仅复制）的
+/// 唯一投递动作（2026-12-21 新增）。它只写 Windows 剪贴板，不调用 `focus` /
+/// `clear_input` / `paste` / `fill_and_send` 里的任何一步，因此**没有对微信
+/// 做任何输入注入**。成功判据与 [`roundtrip`] 相同：回读与原文逐字相等；
+/// 写失败或回读不一致都返回 `Err`，由调用方如实报 `Failed`。
+pub fn copy_text(text: &str) -> Result<(), String> {
+    let got = roundtrip(text)?;
+    if got == text {
+        Ok(())
+    } else {
+        Err(format!(
+            "剪贴板回读不一致：写入 {} 字节，读回 {} 字节",
+            text.len(),
+            got.len()
+        ))
+    }
+}
+
 /// 已经持锁时的往返。调用方负责持锁。
 fn roundtrip_locked(text: &str) -> Result<String, String> {
     write_clipboard(text)?;

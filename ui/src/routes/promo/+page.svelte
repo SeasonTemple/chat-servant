@@ -29,8 +29,8 @@
   const iframeSrc = $derived(`${basePrefix}/panel?demo=1&state=${activeState}`);
 
   const fixtures = rows([
-    'drafted|起草就绪|Drafted|三条候选已落纸，点击任意一条即可填入输入框（默认仅填入档）。|Three replies drafted on paper; click any candidate to fill the chat box (Manual tier).',
-    'auto|自动发送档|Auto Tier|显式升至自动发送档：点选候选即刻发出，会话结束自动回落仅填入档。|Explicitly raised to Auto tier: clicking sends immediately and resets to Manual after session.',
+    'drafted|起草就绪|Drafted|三条候选已落纸，点击任意一条即可复制到剪贴板（默认仅复制档，不碰微信）。|Three replies drafted on paper; click any candidate to copy it to the clipboard (default Copy tier, never touches WeChat).',
+    'auto|自动发送档|Auto Tier|显式升至自动发送档：点选候选即刻发出，会话结束自动回落最低档仅复制。|Explicitly raised to Auto tier: clicking sends immediately and resets to Copy tier after session.',
     'drafting|正在落笔|Drafting|检测到对方新消息，言侍正在识读来信并拟写回复。|New peer message detected; YanShi is reading and drafting replies.',
     'many|多候选滚动|Many Replies|候选较多时的纸面纵向排布与朱砂批注勾选体验。|Vertical paper flow and vermilion tick marks when multiple candidates exist.',
     'longdraft|长草稿渐隐|Long Draft|超长草稿在纸面底部的自然渐隐与余白控制。|Natural bottom fade and margin discipline for lengthy draft paragraphs.',
@@ -42,7 +42,7 @@
   const promises = rows([
     '窗口级只读视觉捕获 + 本地离线 PP-OCRv6，零注入、零读库、零碰内存|Window-level capture + local offline PP-OCRv6: zero hooks, zero DB reads, zero memory access',
     'Rust 单一事实来源，截图常驻内存绝不落盘，静默期零模型调用|Rust as single source of truth; frames stay in RAM only, with zero token calls while idle',
-    '两档发送（仅填入 / 自动发送），默认最低档且绝不碰钱|Two-tier dispatch (Manual fill / Auto send), defaulting to Manual and forbidding money topics',
+    '三档发送（仅复制 / 仅填入 / 自动发送），默认最低档仅复制不碰微信，且绝不碰钱|Three-tier dispatch (Copy / Manual fill / Auto send), defaulting to clipboard-only Copy and forbidding money topics',
   ]);
 
   const privacyCards = rows([
@@ -50,7 +50,7 @@
     '02|WGC + PP-OCRv6 Local|零进程侵入采集|Zero Process Intrusion|仅用 Windows Graphics Capture 与本地 ONNX 推理，不挂钩子、不注入、不碰数据库。|Uses Windows Graphics Capture and local ONNX OCR only—no DLL hooks or DB decryption.',
     '03|check-real-chat.ps1|截图与真文不落盘|No Frames or Chat on Disk|捕获帧常驻内存不写盘；提交钩子含 8 字连续片段黑名单守卫，严防语料入库。|Captured frames live only in RAM; git hooks enforce an 8-gram blacklist against chat leaks.',
     '04|the_draft_prompt_still_forbids_money_topics|绝不碰钱硬约束|Strict No-Money Rule|转账、红包、收款界面一律忽略，起草系统提示词由编译期单测逐词锁死禁令。|Transfers, red packets, and payment UI are ignored; unit tests lock money bans in prompt.',
-    '05|the_tier_set_is_exactly_two_and_named|两档发送默认最低|Two Tiers, Lowest Default|仅 Manual（仅填入）与 Auto（自动发送）两档；升档需显式操作，会话结束自动回落。|Only Manual and Auto tiers exist; upgrading is explicit and resets to Manual after session.',
+    '05|the_tier_set_is_exactly_three_and_named|三档发送默认最低|Three Tiers, Lowest Default|Copy（仅复制，默认，不碰微信）/ Manual（仅填入）/ Auto（自动发送）三档；升档需显式操作，会话结束自动回落最低档。|Copy (clipboard only, default, never touches WeChat), Manual (fill only), and Auto (send) tiers exist; upgrading is explicit and resets to the lowest tier after session.',
     '06|Zero-Token Idle Loop|静默期零网络调用|Zero Calls While Idle|水位线几何比对确认无新消息时绝不出网，十分钟无人说话即十分钟零消耗。|Watermark geometry check ensures zero network requests when no new peer message arrives.',
     '07|Windows Credential + secret-scan|凭据隔离与报错脱敏|Isolated Keys & Redacted Logs|密钥仅存系统凭据管理器或环境变量，前端拿不到密钥，日志与错误全脱敏。|API keys reside only in Windows Credential Manager or env vars; logs never see raw keys.',
   ]);
@@ -59,7 +59,7 @@
     '第一阶|Stage I|crates/capture|窗口发现与本地识读|Capture & Offline OCR|Win32 窗口锚定 + WGC 帧捕获 + 本地 PP-OCRv6 文本检测与识别，像素不出本机。|Win32 window anchoring + WGC frame capture + local PP-OCRv6 detection and recognition.',
     '第二阶|Stage II|crates/perceive|气泡归类与会话身份闸|Perceive & Session Gate|将 OCR 文本框归类为对方/己方/噪声，校验 HeaderPrint 会话身份与底部对齐水位线。|Classifies OCR boxes into peer/self/noise, verifying HeaderPrint identity and watermarks.',
     '第三阶|Stage III|crates/reason|唯一出网起草阶段|Isolated Reasoning Stage|全仓唯一允许出网的模型调用层，内置禁钱守卫与凭据脱敏，输出结构化候选草稿。|The sole crate permitted to make LLM network calls, enforcing money bans and redaction.',
-    '第四阶|Stage IV|crates/core|纯逻辑状态机与分档派发|Core State & Tier Dispatch|持有会话状态、两档派发裁决，通过 Tauri 事件向纸面前端单向广播。|Owns session state, Manual/Auto dispatch rules, and broadcasts readouts to the paper UI.',
+    '第四阶|Stage IV|crates/core|纯逻辑状态机与分档派发|Core State & Tier Dispatch|持有会话状态、三档派发裁决，通过 Tauri 事件向纸面前端单向广播。|Owns session state, Copy/Manual/Auto dispatch rules, and broadcasts readouts to the paper UI.',
   ]);
 
   const proofs = rows([

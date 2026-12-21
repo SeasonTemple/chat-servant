@@ -171,6 +171,7 @@
 
   /** 档位从低到高。Rust 侧持有档位值，这里只按顺序摆位置。 */
   const TIERS = [
+    { key: 'Copy', label: '仅复制' },
     { key: 'Manual', label: '只填入' },
     { key: 'Auto', label: '自动发送' },
   ] as const;
@@ -192,7 +193,7 @@
   const fromUrl =
     typeof location !== 'undefined' ? (new URLSearchParams(location.search).get('tier') ?? '') : '';
   const probeTier = TIERS.some((t) => t.key === fromUrl) ? (fromUrl as TierKey) : null;
-  let tier = $state<TierKey>(HAS_TAURI ? 'Manual' : (probeTier ?? 'Manual'));
+  let tier = $state<TierKey>(HAS_TAURI ? 'Copy' : (probeTier ?? 'Copy'));
 
   /** 「关闭时」当前值。Rust 侧持有，同样只做镜像。 */
   let closeBehavior = $state<'exit' | 'tray'>('exit');
@@ -243,14 +244,14 @@
     try {
       const real = await invoke<string>('set_tier', { tier: key });
       // ⚠ **采信返回值，不乐观更新。** Rust 侧可能不认这次升档
-      // （`parse_tier` 认不出来一律落到 `Manual`），会话结束时也会自动回落。
+      // （`parse_tier` 认不出来一律落到最低档 `Copy`），会话结束时也会自动回落。
       // 界面先动的话，用户点了「自动发送」、勾已经挪过去了，
       // 而程序发出去的仍按旧档走——屏幕和事实不一致的那一秒最要命。
       if (TIERS.some((t) => t.key === real)) {
         tier = real as TierKey;
       }
     } catch (e) {
-      // 失败时**回读真值**，不留在乐观值上：Rust 可能已经回落到 Manual
+      // 失败时**回读真值**，不留在乐观值上：Rust 可能已经回落到最低档 Copy
       // （会话结束自动回落就是这条路径），勾还停在用户点的那一档，
       // 屏幕就会说谎。
       //
@@ -264,7 +265,7 @@
       } catch {
         // 连真值都读不到：停在最低档。方向与 Rust 侧 `parse_tier` 一致，
         // 不因为读不到就假定用户想升档。
-        tier = 'Manual';
+        tier = 'Copy';
       }
     }
   }
@@ -646,7 +647,7 @@
    *
    *  这里**只负责把 id 与动作送过去**，绝不自己判断「该不该发」。
    *  理由是硬约束第 5 条：那条判断一旦在前端，就等于交给一个
-   *  可以随手改的变量。`Manual` 档只填入、`Auto` 档填入并发送，
+   *  可以随手改的变量。`Copy` 档只复制到剪贴板、`Manual` 档只填入、`Auto` 档填入并发送，
    *  由 `commands::dispatch` + `sends_for_real` 裁决，并有穷举测试守它。
    *
    *  ⚠ 动作这一支取 `Action::Confirm`（字符串 `"confirm"`）：它是

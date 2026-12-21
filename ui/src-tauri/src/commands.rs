@@ -311,10 +311,27 @@ pub fn dispatch(candidate_id: String, action: String) -> DispatchReply {
     // 档位从 Rust 自己的格子读，不看前端传什么。
     let tier = with_state(|s| s.tier.get())
         .ok_or_else(|| "观察循环还没起来".to_string())
-        .unwrap_or(Dispatch::Manual);
+        .unwrap_or(Dispatch::Copy);
 
     let mut d = Dispatcher::new();
     d.set_tier(tier);
+
+    // Copy 档（手动档：仅复制）：只写本机剪贴板并回读校验，**完全不碰微信**——
+    // 不找窗口、不抢焦点、不模拟键鼠、不填输入框。2026-12-21 起这是默认档。
+    if tier == Dispatch::Copy {
+        let receipt = deliver_copy(&candidate_id);
+        tracing::info!(
+            target: "chat_servant_app::commands",
+            "Copy 档复制回执：{}",
+            receipt.explain()
+        );
+        let next = d.next(receipt.clone(), 0);
+        return DispatchReply {
+            outcome: outcome_name(&receipt),
+            detail: receipt_detail(tier, &receipt, &next),
+            next_hint: Some(next.explain()),
+        };
+    }
 
     // Auto 档点一下即发送；Arming 只挡本轮重复发送。
     let ticks = with_state(|s| s.watcher.latest())
@@ -347,6 +364,7 @@ pub fn dispatch(candidate_id: String, action: String) -> DispatchReply {
     }
 
     // 走到这里只有 tier == Manual，send 恒为 false（硬约束第 5 条）。
+    // Copy 档在上面已经 return，永远不会走到会碰微信的这条路。
     let receipt = deliver(&candidate_id, false);
     tracing::info!(
         target: "chat_servant_app::commands",
@@ -361,18 +379,18 @@ pub fn dispatch(candidate_id: String, action: String) -> DispatchReply {
     }
 }
 
-/// 档位 → **枚举 id**（`"Manual"` / `"Auto"`）。**IPC 契约用这个。**
+/// 档位 → **枚举 id**（`"Copy"` / `"Manual"` / `"Auto"`）。**IPC 契约用这个。**
 ///
 /// 这里和 `tier_name` 是**两回事**，2026-10-10 实测踩过：
 /// 早先 `get_tier` / `set_tier` 直接返回 `tier_name`（中文「仅填入」），
-/// 而前端 `types.ts` 的契约是 `type Tier = 'Manual' | 'Auto'`。
+/// 而前端 `types.ts` 的契约是 `type Tier = 'Copy' | 'Manual' | 'Auto'`。
 /// 于是 `TIER_NAME[tier]` 是 `undefined` → 面板头部档位名**整格空白**，
 /// `SegSlider` 拿中文去匹配 `data-val` 也**一个都匹配不上**，
 /// 滑块因此不定位。**id 归 Rust 定、显示名归前端 `TIER_NAME` 与托盘**——
 /// 中文名一改字，前端要跟着改代码才能跟上。
 #[tauri::command]
 pub fn get_tier() -> String {
-    tier_id(with_state(|s| s.tier.get()).unwrap_or(Dispatch::Manual))
+    tier_id(with_state(|s| s.tier.get()).unwrap_or(Dispatch::Copy))
 }
 
 /// 改档，并按「档位真的变了」清空防重记录。**返回真实生效的 id。**
@@ -422,11 +440,11 @@ fn apply_tier(tier: &crate::watch::TierCell, armed: &mut Arming, d: Dispatch) ->
 /// 改档。**返回真实生效的 id**——界面上要显示程序认定的那个。
 #[tauri::command]
 pub fn set_tier(tier: String) -> String {
-    // 认不出来的一律当 Manual。**不许因为解析失败就升档。**
+    // 认不出来的一律当 Copy。**不许因为解析失败就升档。**
     let d = parse_tier(&tier);
     //**改档必须清空防重记录**（原理由与漏出来的路见 `apply_tier` 的
     //   文档与测试 `changing_tier_disarms`）。这条以前只活在注释里。
-    let real = with_state(|s| apply_tier(&s.tier, &mut s.armed, d)).unwrap_or("Manual".into());
+    let real = with_state(|s| apply_tier(&s.tier, &mut s.armed, d)).unwrap_or("Copy".into());
     // 在 `with_state` **之后**刷——锁已经放掉了，这里再拿就是死锁。
     // 档位变了，托盘首行和图标状态必须跟着变：面板看不见的时候，
     // 它是唯一告诉用户「开着自动」的地方。
@@ -434,12 +452,13 @@ pub fn set_tier(tier: String) -> String {
     real
 }
 
-/// 前端 id → 档位。**解析失败一律落到 `Manual`**（最低档），
+/// 前端 id → 档位。**解析失败一律落到 `Copy`**（最低档），
 /// 不升档、不报错——面板刚起来时还没有状态可读，报错只会让用户看见一句红字。
 fn parse_tier(raw: &str) -> Dispatch {
     match raw {
+        "Manual" => Dispatch::Manual,
         "Auto" => Dispatch::Auto,
-        // **两处历史值都落进这一支 ⇒ 读成 Manual**（最低档）：
+        // **现役 `"Copy"`、两处历史值、任何未知值都落进这一支 ⇒ 读成 Copy**（最低档）：
         //
         // ① `"Confirm"`——2026-10-15 之前那一档的名字。本机 prefs 里
         //    **很可能还存着这个值**，解析不到就必须回落。
@@ -447,7 +466,7 @@ fn parse_tier(raw: &str) -> Dispatch {
         //
         // 降档方向是对的：解析不出来时得到的必须是最低档，
         // 绝不因为「不认识」就升上去——升上去意味着**自动发送**。
-        _ => Dispatch::Manual,
+        _ => Dispatch::Copy,
     }
 }
 
@@ -468,6 +487,7 @@ fn sends_for_real(tier: Dispatch, act: Action) -> bool {
 /// `TIER_NAME` / `data-val` 的键**，不是给人看的字。
 fn tier_id(d: Dispatch) -> String {
     match d {
+        Dispatch::Copy => "Copy",
         Dispatch::Manual => "Manual",
         Dispatch::Auto => "Auto",
     }
@@ -478,6 +498,7 @@ fn tier_id(d: Dispatch) -> String {
 /// 前端拿不到这个，它自己有 `TIER_NAME`。
 fn tier_name(d: Dispatch) -> String {
     match d {
+        Dispatch::Copy => "仅复制",
         Dispatch::Manual => "仅填入",
         Dispatch::Auto => "自动发送",
     }
@@ -568,6 +589,23 @@ fn deliver(candidate_id: &str, send: bool) -> DeliveryReceipt {
             note_sent(&text);
         }
         r
+    }
+}
+
+/// **`Copy` 档（手动档：仅复制）的唯一投递动作。**
+///
+/// 只把候选正文写进本机剪贴板并回读校验；**不找微信窗口、不抢焦点、不模拟键鼠、不填输入框**。
+/// 不走 [`deliver`]：那条路会找窗口、写剪贴板后粘贴，仍然是在操控微信。
+/// 也不记 `note_sent`：候选只躺在剪贴板里，没有进聊天窗口，不能被当成「我们说过的话」。
+fn deliver_copy(candidate_id: &str) -> DeliveryReceipt {
+    let Some(text) = candidate_text(candidate_id) else {
+        return DeliveryReceipt::Failed(format!(
+            "候选 {candidate_id} 已不在当前这轮的候选里（对方又发了新消息，候选被换掉了）。重新等一轮。"
+        ));
+    };
+    match chatservant_capture::inject::copy_text(&text) {
+        Ok(()) => DeliveryReceipt::Copied,
+        Err(e) => DeliveryReceipt::Failed(format!("复制到剪贴板失败：{e}（没有碰微信）")),
     }
 }
 
@@ -732,6 +770,7 @@ fn outcome_name(r: &DeliveryReceipt) -> &'static str {
         DeliveryReceipt::NotSent => "NotSent",
         DeliveryReceipt::Sent => "Sent",
         DeliveryReceipt::Filled => "Filled",
+        DeliveryReceipt::Copied => "Copied",
         DeliveryReceipt::PossiblySent => "PossiblySent",
         DeliveryReceipt::Failed(_) => "Failed",
         DeliveryReceipt::TimedOut => "TimedOut",
@@ -975,7 +1014,7 @@ impl Default for MarkShape {
 /// 读「档位标记形状」。
 ///
 /// **这一条走落盘，绝不走 `watch.rs` 的 `TierCell`。**
-/// 档位不落盘是产品硬约束（发送档默认最低、会话结束自动回落到 `Manual`）；
+/// 档位不落盘是产品硬约束（发送档默认最低、会话结束自动回落到 `Copy`）；
 /// 标记形状是外观偏好，用户重启后期望它还在。两者性质不同，混在一起就
 /// 会出现「档位的生命周期污染外观偏好」或者反过来。
 #[tauri::command]
@@ -1172,7 +1211,7 @@ pub fn show_panel(app: AppHandle) -> Result<(), String> {
 /// - 2026-10-14：原文通篇说的是 `Auto` 档（顶边 / 托盘红点 /「小周 · 自动发送」），
 ///   而 `Auto` 已于 2026-10-13 整档取消、档位搬到纸底 ⇒ 三个例子里两个当时就不对了。
 /// - 2026-11-01：上一版修完还留着 `Confirm` 档与「菜单首行写着『小周 · 确认后发』」——
-///   `Confirm` 2026-10-15 就砍了（只剩 `Manual` / `Auto` 两档），而托盘菜单的文字状态行也已删
+///   `Confirm` 2026-10-15 就砍了（2026-12-21 起为 `Copy` / `Manual` / `Auto` 三档），而托盘菜单的文字状态行也已删
 ///   （见 `build_tray_menu`），菜单里根本没有「首行文字」。
 /// 切换主面板窗口置顶（默认不置顶，由右上角图钉按钮按需开启/关闭）。
 #[tauri::command]
@@ -1243,10 +1282,10 @@ const APP_NAME: &str = "言侍";
 /// 三次改动里**问题本身没变**：**面板看不见的时候，
 /// 程序到底会不会把话发出去。**
 ///
-/// - `Manual` → 无点。程序只填入，不会自己发。
+/// - `Copy` / `Manual` → 无点。前者只复制到剪贴板，后者只填入，都不会自己发。
 /// - `Auto` → 红点。程序**会不问就发出去**。
 ///
-/// 两档之下红点不再有歧义：只有一个会发出去的档。
+/// 三档之下红点不再有歧义：只有 `Auto` 一个会发出去的档。
 /// 三档时代 `Auto` 与 `Confirm` 都带点，看图分不出「要人确认」和「不问就发」。
 pub fn tray_icon(live: bool) -> tauri::Result<tauri::image::Image<'static>> {
     use std::sync::OnceLock;
@@ -1333,11 +1372,11 @@ pub fn tray_status_line() -> String {
 /// 状态行的纯逻辑，单独抽出来是为了能测——`STATE` 是进程级全局，
 /// 测试去动它会跟别的用例互相踩。
 ///
-/// 空档位**不能变成空字符串**。宁可退回最低档 `Manual`。
+/// 空档位**不能变成空字符串**。宁可退回最低档 `Copy`。
 fn tray_status_line_from(tier: &str) -> String {
     let t = tier.trim();
     if t.is_empty() {
-        tier_name(Dispatch::Manual)
+        tier_name(Dispatch::Copy)
     } else {
         t.to_string()
     }
@@ -1398,17 +1437,17 @@ pub fn build_tray_menu(app: &AppHandle) -> Result<tauri::menu::Menu<tauri::Wry>,
 /// 当前档位的中文名。
 ///
 /// **复用 `get_tier` 那条路径**（`with_state` + `tier_name`），不自己
-/// 再解析一遍。读锁拿不到就按最低档 `Manual` —— **绝不能猜一个更宽松的值**。
+/// 再解析一遍。读锁拿不到就按最低档 `Copy` —— **绝不能猜一个更宽松的值**。
 fn current_tier_cn() -> String {
     tier_name(current_tier())
 }
 
-/// 当前档位。读锁拿不到就按最低档 `Manual` —— **绝不能猜一个更宽松的值**。
+/// 当前档位。读锁拿不到就按最低档 `Copy` —— **绝不能猜一个更宽松的值**。
 ///
 /// `pub` 是给观察循环用的：`watch.rs` 的自动发送判据要读同一个格子，
 ///   两边各读一份就会分叉，而分叉方向永远是「多发」。
 pub fn current_tier() -> Dispatch {
-    with_state(|s| s.tier.get()).unwrap_or(Dispatch::Manual)
+    with_state(|s| s.tier.get()).unwrap_or(Dispatch::Copy)
 }
 
 /// 当前这一档**会不会真的把消息发出去**。
@@ -1420,7 +1459,7 @@ pub fn current_tier() -> Dispatch {
 /// 2026-10-15 之后，`Auto` 档**就是**「不问就发」的那一档
 /// （`Confirm` 被砍掉，那道二次确认的闸随之拆掉）。
 /// 所以这里两者合二为一：会发 = 会不问就发。
-/// `Manual` 仍然只填入，红点不亮。
+/// `Copy` 只复制、`Manual` 只填入，两者都不会发出去 ⇒ 红点都不亮。
 pub fn tier_can_send() -> bool {
     matches!(current_tier(), Dispatch::Auto)
 }
@@ -2350,7 +2389,7 @@ fn build_loop_config() -> (LoopConfig, ModelGroups, chatservant_reason::ProxyCel
             locked_peer: LOCKED_PEER.to_string(),
             token_budget: TokenBudget::new(BUDGET_DEFAULT),
             images_out: crate::watch::ImagesOut::off(),
-            tier: crate::watch::TierCell::default_manual(),
+            tier: crate::watch::TierCell::default_copy(),
             relock: crate::watch::Relock::new(),
             session_mode: crate::watch::SessionModeCell::default_lock(),
             provider,
@@ -2885,10 +2924,10 @@ mod budget_ceiling_tests {
     ///   ⇒ 删掉它，而不是留着一条测「恒等式」的测试给人「有守卫」的错觉。
     #[test]
     fn changing_tier_disarms() {
-        let tier = crate::watch::TierCell::default_manual();
+        let tier = crate::watch::TierCell::default_copy();
         let mut armed = Arming::default();
 
-        // 从默认的 Manual 升到 Auto —— 这是**一次真变更**。
+        // 从默认的 Copy 升到 Auto —— 这是**一次真变更**。
         assert_eq!(apply_tier(&tier, &mut armed, Dispatch::Auto), "Auto");
         assert!(!armed.arm("c0", 10), "本轮没发过 ⇒ 放行");
         assert!(armed.arm("c0", 10), "已经发过 ⇒ 第二次点击被拒");
@@ -2920,25 +2959,26 @@ mod budget_ceiling_tests {
     ///   本来就不可信。
     ///
     ///**本机 prefs 里很可能还存着 `"Confirm"`** —— 那是 2026-10-15
-    ///   之前那一档的名字。它落进 `parse_tier` 的 `_` 分支 ⇒ 读成 **Manual**。
-    ///   这个回落方向是**安全的那一侧**：宁可退回「只填入」，
+    ///   之前那一档的名字。它落进 `parse_tier` 的 `_` 分支 ⇒ 读成 **Copy**。
+    ///   这个回落方向是**安全的那一侧**：宁可退回「只复制」，
     ///   也不要因为一个认不出的字符串就把程序静默升到「自动发送」。
     ///
-    ///   若那时程序正停在 Manual，`apply_tier` 看到「没变」就**不清防重记录**
+    ///   若那时程序正停在 Copy，`apply_tier` 看到「没变」就**不清防重记录**
     ///   ——一次无效输入不该顺手把用户已有的状态抹掉。
     #[test]
-    fn an_unparsable_tier_lands_on_manual_without_disarming() {
-        assert_eq!(parse_tier("Confirm"), Dispatch::Manual);
-        assert_eq!(parse_tier("nonsense"), Dispatch::Manual);
-        assert_eq!(parse_tier(""), Dispatch::Manual);
-        // 而现役的两个 id 都必须解析得出来。
+    fn an_unparsable_tier_lands_on_copy_without_disarming() {
+        assert_eq!(parse_tier("Confirm"), Dispatch::Copy);
+        assert_eq!(parse_tier("nonsense"), Dispatch::Copy);
+        assert_eq!(parse_tier(""), Dispatch::Copy);
+        // 而现役的三个 id 都必须解析得出来。
+        assert_eq!(parse_tier("Copy"), Dispatch::Copy);
         assert_eq!(parse_tier("Auto"), Dispatch::Auto);
         assert_eq!(parse_tier("Manual"), Dispatch::Manual);
 
-        let tier = crate::watch::TierCell::default_manual();
+        let tier = crate::watch::TierCell::default_copy();
         let mut armed = Arming::default();
         assert!(!armed.arm("c0", 3));
-        // 程序本来就在 Manual，输入 `"Confirm"` 也落到 Manual ⇒ 没变 ⇒ 记录留着。
+        // 程序本来就在 Copy，输入 `"Confirm"` 也落到 Copy ⇒ 没变 ⇒ 记录留着。
         apply_tier(&tier, &mut armed, parse_tier("Confirm"));
         assert!(armed.arm("c0", 3), "无效输入不该抹掉已有的防重记录");
     }
@@ -2956,7 +2996,7 @@ mod budget_ceiling_tests {
     ///   `auto_is_the_one_tier_that_sends_without_asking`。
     #[test]
     fn only_the_auto_tier_clicks_send() {
-        let tiers = [Dispatch::Manual, Dispatch::Auto];
+        let tiers = [Dispatch::Copy, Dispatch::Manual, Dispatch::Auto];
         let acts = [Action::Fill, Action::Confirm];
         for tier in tiers {
             for act in acts {
@@ -3038,9 +3078,8 @@ mod budget_ceiling_tests {
     /// 会话名仍然完整显示在面板头部；这里只是**不复述**。
     #[test]
     fn the_status_line_is_exactly_the_tier_and_nothing_else() {
-        // 只列**现役的两档**。「确认后发」是 2026-10-15 砍掉的那一档，
-        //   留着它会让人以为面板上还有第三档。
-        for tier in ["只填入", "自动发送"] {
+        // 只列**现役的三档**。「确认后发」是 2026-10-15 砍掉的那一档。
+        for tier in ["仅复制", "只填入", "自动发送"] {
             let line = tray_status_line_from(tier);
             assert_eq!(line, tier, "档位被改写了");
             assert!(
@@ -3058,7 +3097,7 @@ mod budget_ceiling_tests {
         for tier in ["", "   ", "\t\n"] {
             let line = tray_status_line_from(tier);
             assert!(!line.trim().is_empty(), "空档位 {tier:?} 让状态空了");
-            assert_eq!(line, tier_name(Dispatch::Manual));
+            assert_eq!(line, tier_name(Dispatch::Copy));
         }
     }
 
@@ -3072,7 +3111,11 @@ mod budget_ceiling_tests {
     /// 前端要改 `Tier` 的话，这个测试就该红，那正是它该红的时候。
     #[test]
     fn the_ipc_tier_is_the_frontend_enum_id_not_a_display_name() {
-        for (d, id) in [(Dispatch::Manual, "Manual"), (Dispatch::Auto, "Auto")] {
+        for (d, id) in [
+            (Dispatch::Copy, "Copy"),
+            (Dispatch::Manual, "Manual"),
+            (Dispatch::Auto, "Auto"),
+        ] {
             assert_eq!(tier_id(d), id, "{d:?} 的 IPC id 与前端 Tier 契约不符");
             assert_eq!(parse_tier(id), d, "{id:?} 解析回来不是同一个档");
             // 显示名是另一条路。它一进来，滑块就又不动了。
@@ -3084,19 +3127,21 @@ mod budget_ceiling_tests {
     ///
     /// 2026-10-15 `Confirm` 整档取消（`Auto` 请回来），而**旧 prefs 与旧前端
     /// 还会发 `"Confirm"` 过来**（本机就极可能存着这个值）。
-    /// 这时正确的回应是**落到 `Manual`**：用户原本处在「填入后还要再点一次」
-    /// 那一档，程序一升级就变成「只填入」，这是**降权**，方向是对的。
+    /// 这时正确的回应是**落到最低档 `Copy`**：用户原本处在「填入后还要再点一次」
+    /// 那一档，程序一升级就变成「只复制、不碰微信」，这是**降权**，方向是对的。
     ///
     /// 与 `"Auto"` 正好相反：`"Auto"` 现在是**现役**档，必须解析成 `Auto`
     ///   而不是回落——见 `parse_tier`。这条测试守的是「别把两个方向搞反」，
     ///   而搞反的后果正好是静默升档。
     #[test]
     fn a_retired_confirm_id_lands_on_the_lowest_tier() {
-        assert_eq!(parse_tier("Confirm"), Dispatch::Manual);
+        assert_eq!(parse_tier("Confirm"), Dispatch::Copy);
         // 中文名同样不许蒙混过关——旧的「确认后发」也不再是合法输入。
-        assert_eq!(parse_tier("确认后发"), Dispatch::Manual);
+        assert_eq!(parse_tier("确认后发"), Dispatch::Copy);
         // 而现役的 `"Auto"` 必须**不能**回落。
         assert_eq!(parse_tier("Auto"), Dispatch::Auto);
+        // 现役的 Manual 仍然读成 Manual（仅填入），不会被降到 Copy。
+        assert_eq!(parse_tier("Manual"), Dispatch::Manual);
     }
 
     /// **认不出来的档位一律落到最低档，不许升档。**
@@ -3108,19 +3153,20 @@ mod budget_ceiling_tests {
     ///   `parse_tier` 只认 IPC 契约里的枚举 id。中文是给人看的，
     ///   前端传过来就说明它拿错了字段，这时回落比猜一个更好。
     #[test]
-    fn an_unparsable_tier_falls_back_to_manual_never_up() {
+    fn an_unparsable_tier_falls_back_to_copy_never_up() {
         for raw in [
             "",
             "   ",
             "auto",
             "AUTO",
             "自动发送",
+            "仅复制",
             "仅填入",
             "只填入",
             "Manual ",
             "nope",
         ] {
-            assert_eq!(parse_tier(raw), Dispatch::Manual, "{raw:?} 不该被升档");
+            assert_eq!(parse_tier(raw), Dispatch::Copy, "{raw:?} 不该被升档");
         }
     }
 
@@ -3135,7 +3181,7 @@ mod budget_ceiling_tests {
         assert!(tip.contains("·"), "tooltip 没有档位那半：{tip:?}");
         assert_eq!(
             tip,
-            format!("{APP_NAME} · 仅填入"),
+            format!("{APP_NAME} · {}", tier_name(Dispatch::Copy)),
             "状态是全局的，别硬编码"
         );
     }
@@ -3144,7 +3190,7 @@ mod budget_ceiling_tests {
     ///
     /// 红点表示「**这一档会发出去**」，落在 `Auto` 上—— 2026-10-15 砍掉 `Confirm`、
     /// `Auto` 回来之后又挂回 `Auto`（换了两轮的记账在 `tray_icon` 的文档注释里）。
-    /// 它要回答的问题是「面板看不见时程序会不会把话发出去」，而这个问题在两档之下依然成立。
+    /// 它要回答的问题是「面板看不见时程序会不会把话发出去」，而这个问题在三档之下依然成立（Copy/Manual 都不亮，Auto 亮）。
     ///
     /// 用**真实的底图**跑，不是造一张全零缓冲——图标本体在哪只有真图说了算。
     /// 判据是「红点盖到的像素」与「底图里的**笔迹**」不相交，
@@ -3881,6 +3927,91 @@ mod send_path_guard_tests {
         );
     }
 
+    /// **Copy（手动档：仅复制）那条路不许碰微信、不许记成「我们说过的话」。**
+    ///
+    /// 2026-12-21 新增最低档时补的守卫。微信安全中心 2026-12-03 公告把
+    /// 「模拟按键、自动化脚本操控微信」列为外挂；默认档必须连微信都不碰。
+    /// 两半判据：
+    /// ① `dispatch` 的 Copy 分支必须排在 Auto 发送分支之前，且到 `return` 为止
+    ///    只允许出现 `deliver_copy` / `candidate_text` / 回执组装——
+    ///    不许出现 `deliver(` / `deliver_send(` / `find_wechat` / 注入函数 / `note_sent`；
+    /// ② `deliver_copy` 函数体自己也只能走 `inject::copy_text`（只写剪贴板），
+    ///    不许出现任何找窗口、抢焦点、粘贴、按回车或记 `note_sent` 的调用。
+    #[test]
+    fn copy_tier_only_copies_and_never_touches_wechat() {
+        let lines = production_lines("ui/src-tauri/src/commands.rs");
+        let copy_at = lines
+            .iter()
+            .position(|l| l.contains("if tier == Dispatch::Copy {"))
+            .expect("dispatch 里找不到 Copy 档分支");
+        let auto_at = lines
+            .iter()
+            .position(|l| l.contains("if tier == Dispatch::Auto && act == Action::Confirm {"))
+            .expect("dispatch 里找不到 Auto 发送分支");
+        assert!(
+            copy_at < auto_at,
+            "Copy 档分支必须排在 Auto 发送分支之前（copy@{copy_at} auto@{auto_at}）"
+        );
+        let copy_ret = lines[copy_at..]
+            .iter()
+            .position(|l| l.trim_start().starts_with("return DispatchReply"))
+            .map(|i| copy_at + i)
+            .expect("Copy 分支没有 return DispatchReply——会掉进后面的微信投递");
+        let banned_dispatch = [
+            "deliver(",
+            "deliver_send(",
+            "find_wechat",
+            "fill_input_box",
+            "fill_and_send",
+            "note_sent",
+        ];
+        for (i, l) in lines.iter().enumerate().take(copy_ret).skip(copy_at) {
+            if l.trim_start().starts_with("//") {
+                continue;
+            }
+            for banned in banned_dispatch {
+                assert!(
+                    !l.contains(banned),
+                    "Copy 档分支在 :{} 出现 `{banned}`——Copy 档只许复制到剪贴板：{}",
+                    i + 1,
+                    l.trim()
+                );
+            }
+        }
+        let fn_at = lines
+            .iter()
+            .position(|l| l.starts_with("fn deliver_copy("))
+            .expect("找不到 deliver_copy 的定义");
+        let end = lines[fn_at + 1..]
+            .iter()
+            .position(|l| l.trim() == "}")
+            .map(|i| fn_at + 1 + i)
+            .expect("deliver_copy 没有结束花括号");
+        let body = lines[fn_at..=end].join("\n");
+        for banned in [
+            "find_wechat",
+            "fill_input_box",
+            "fill_and_send",
+            "focus(",
+            "paste(",
+            "clear_input",
+            "SendInput",
+            "press_enter",
+            "deliver_send(",
+            "deliver(",
+            "note_sent",
+        ] {
+            assert!(
+                !body.contains(banned),
+                "deliver_copy 里出现 `{banned}`——Copy 档必须只写剪贴板：\n{body}"
+            );
+        }
+        assert!(
+            body.contains("copy_text"),
+            "Copy 档唯一允许的投递动作是 inject::copy_text（只写剪贴板）：\n{body}"
+        );
+    }
+
     /// **改档只经过 `apply_tier` 一条路。**
     ///
     /// `changing_tier_disarms` 直接调 `apply_tier`，守的是「改档清防重记录」
@@ -4108,14 +4239,15 @@ mod tla_and_bdd_verification {
 
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     struct TlaState {
-        tier_is_auto: bool,
+        /// 当前档位直接存 `Dispatch`——三种档位是一个值，不用两个布尔拼出非法组合。
+        tier: Dispatch,
         ticks: u64,
         disarm_epoch: u32,
         armed: BTreeSet<&'static str>,
         armed_tick: u64,
         sent_registry: BTreeSet<&'static str>,
-        /// (tick, disarm_epoch, cand_id, tier_was_auto)
-        delivered: Vec<(u64, u32, &'static str, bool)>,
+        /// (tick, disarm_epoch, cand_id, tier_at_send)
+        delivered: Vec<(u64, u32, &'static str, Dispatch)>,
         draft_triggers: u32,
         locked_peer: &'static str,
         screen_peer: &'static str,
@@ -4126,7 +4258,7 @@ mod tla_and_bdd_verification {
     impl TlaState {
         fn init() -> Self {
             Self {
-                tier_is_auto: false,
+                tier: Dispatch::Copy,
                 ticks: 1,
                 disarm_epoch: 0,
                 armed: BTreeSet::new(),
@@ -4151,11 +4283,11 @@ mod tla_and_bdd_verification {
 
         /// TLA+ Safety Invariants 断言（对应 `DispatchAndSessionGate.tla` 的 5 条不变量）。
         fn assert_invariants(&self) {
-            // Invariant 1 & 2: ManualNeverSends —— 所有真实发送事件都只可能发生在 Auto 档
-            for &(tick, _epoch, cand, tier_was_auto) in &self.delivered {
+            // Invariant 1 & 2: NonAutoNeverSends —— 所有真实发送事件都只可能发生在 Auto 档
+            for &(tick, _epoch, cand, tier_at_send) in &self.delivered {
                 assert!(
-                    tier_was_auto,
-                    "违反 TLA+ ManualNeverSends：tick={tick} cand={cand} 在 Manual 档发生了发送"
+                    tier_at_send == Dispatch::Auto,
+                    "违反 TLA+ NonAutoNeverSends：tick={tick} cand={cand} 在非 Auto 档发生了发送"
                 );
             }
             // Invariant 3: NoDoubleSendInSameEpoch —— 同一轮次且未经过显式切档/重锁（disarm_epoch 不变）时，
@@ -4189,18 +4321,12 @@ mod tla_and_bdd_verification {
         }
 
         fn push_click_transitions(&self, out: &mut Vec<Self>) {
-            // Action 1 & 2: UserClickManual(c) / UserClickAuto(c) —— 调生产函数 sends_for_real + Arming::arm
+            // Action 1..3: UserClickCopy(c) / UserClickManual(c) / UserClickAuto(c)
+            // —— 都调生产函数 sends_for_real + Arming::arm；Copy 只复制，不进入发送分支。
             for c in ["c0", "c1"] {
-                let tier = if self.tier_is_auto {
-                    Dispatch::Auto
-                } else {
-                    Dispatch::Manual
-                };
-                let act = if self.tier_is_auto {
-                    Action::Confirm
-                } else {
-                    Action::Fill
-                };
+                let tier = self.tier;
+                // 面板点候选一律发 "confirm" 动作；档位才是「允不允许发出去」那一位。
+                let act = Action::Confirm;
                 let mut next = self.clone();
                 if sends_for_real(tier, act) {
                     let mut arming = self.to_real_arming();
@@ -4214,7 +4340,7 @@ mod tla_and_bdd_verification {
                     if !already_sent && next.delivered.len() < 4 {
                         next.sent_registry.insert(c);
                         next.delivered
-                            .push((self.ticks, self.disarm_epoch, c, self.tier_is_auto));
+                            .push((self.ticks, self.disarm_epoch, c, tier));
                     }
                 }
                 out.push(next);
@@ -4225,36 +4351,34 @@ mod tla_and_bdd_verification {
             // Action 3: UserSetTier(next_tier) —— 调生产函数 apply_tier（仅在档位真变时 disarm 并推进 epoch）
             for next_tier in Dispatch::ALL {
                 let mut next = self.clone();
-                let cell = crate::watch::TierCell::default_manual();
-                if self.tier_is_auto {
-                    cell.set(Dispatch::Auto);
-                }
+                let cell = crate::watch::TierCell::default_copy();
+                // 把抽象状态装进真实格子（生产里这个值由 default_copy / apply_tier 写入）。
+                cell.set(self.tier);
                 let mut arming = self.to_real_arming();
-                let before_auto = self.tier_is_auto;
+                let before_auto = self.tier == Dispatch::Auto;
                 let _ = apply_tier(&cell, &mut arming, next_tier);
-                next.tier_is_auto = matches!(cell.get(), Dispatch::Auto);
+                next.tier = cell.get();
+                let after_auto = next.tier == Dispatch::Auto;
                 next.armed = arming
                     .sent
                     .into_iter()
                     .map(|s| if s == "c0" { "c0" } else { "c1" })
                     .collect();
-                if before_auto != next.tier_is_auto && next.disarm_epoch < 2 {
+                if before_auto != after_auto && next.disarm_epoch < 2 {
                     next.disarm_epoch += 1;
-                } else if before_auto != next.tier_is_auto {
+                } else if before_auto != after_auto {
                     continue;
                 }
                 out.push(next);
             }
 
-            // Action 4: SessionEnd —— 会话结束回落最低档 Manual 并 disarm
+            // Action 4: SessionEnd —— 会话结束回落最低档 Copy 并 disarm
             if self.disarm_epoch < 2 {
                 let mut next = self.clone();
                 let mut d = chatservant_core::dispatch::Dispatcher::new();
-                if self.tier_is_auto {
-                    d.set_tier(Dispatch::Auto);
-                }
+                d.set_tier(self.tier);
                 d.end_session();
-                next.tier_is_auto = matches!(d.tier(), Dispatch::Auto);
+                next.tier = d.tier();
                 if !self.armed.is_empty() {
                     next.disarm_epoch += 1;
                 }

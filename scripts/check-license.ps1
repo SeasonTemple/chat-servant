@@ -72,8 +72,19 @@ if (-not $want) {
 }
 
 # ── 成员清单：让 cargo metadata 当裁判 ────────────────────────────────────────
-$metaRaw = & cargo metadata --no-deps --format-version 1 2>&1 | Out-String
-if ($LASTEXITCODE -ne 0) {
+# ⚠ cargo metadata 的输出是 UTF-8，而中文 Windows 的 pwsh 控制台默认按 GBK 解码
+#   ⇒ 成员的中文 description 会被解坏，ConvertFrom-Json 偶发报
+#   「unexpected character ... Path 'packages[N].description'」（2026-12-21 实测）。
+#   只在这条原生命令前后临时切到 UTF-8，读完就还原，不改用户的控制台设置。
+$prevOutEnc = [Console]::OutputEncoding
+try {
+  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+  $metaRaw = & cargo metadata --no-deps --format-version 1 2>&1 | Out-String
+  $metaCode = $LASTEXITCODE
+} finally {
+  [Console]::OutputEncoding = $prevOutEnc
+}
+if ($metaCode -ne 0) {
   Write-Output 'license 一致性：红（cargo metadata 跑失败）'
   Write-Output '  · 这一步取不到工作区成员清单，下面无从比对——量具坏了，当红处理。'
   Write-Output '  · cargo 的原始输出：'

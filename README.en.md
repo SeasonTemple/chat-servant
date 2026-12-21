@@ -4,9 +4,9 @@
 
 # chat-servant · YanShi
 
-**A desktop WeChat single-chat assistant — captures the chat window via WGC, runs local offline OCR, evaluates conversational intent, drafts candidate replies, and fills or dispatches them according to your selected tier.**
+**A desktop WeChat single-chat assistant — captures the chat window via WGC, runs local offline OCR, evaluates conversational intent, drafts candidate replies, and copies, fills, or dispatches them according to your selected tier.**
 
-**Frames stay in memory and never touch disk · API keys live only in the OS credential store · Fill-only (`Manual`) by default**
+**Frames stay in memory and never touch disk · API keys live only in the OS credential store · Clipboard-only (`Copy`) by default**
 
 [![Live Demo](https://img.shields.io/badge/live_demo-interactive_paper_panel-C8322A.svg)](https://seasontemple.github.io/chat-servant/)
 [![License: BSL 1.1](https://img.shields.io/badge/license-BSL_1.1-orange.svg)](LICENSE)
@@ -25,7 +25,7 @@
 **chat-servant (`YanShi`)** docks beside your active WeChat window as a tactile torn-paper note panel. It reads incoming messages, analyzes conversational intent, and hands you candidate reply drafts to eliminate context-switching overhead. Three architectural principles govern its behavior:
 
 - **Non-intrusive visual capture**: No database reading, no process hooking, no memory inspection, and no storage decryption. The sole input path is window-level Windows Graphics Capture (WGC) paired with local offline OCR (PP-OCRv6).
-- **Tiered dispatch held in Rust**: Sending is divided into two explicit tiers — `Manual` (fill into the input box only) and `Auto` (automatic send) — defaulting to `Manual`. Both the sending tier and the outbound image switch are owned by the Rust backend; the UI only renders state and forwards user requests.
+- **Tiered dispatch held in Rust**: Dispatch has three explicit tiers — `Copy` (manual tier: copy the candidate to the clipboard only, never touches WeChat; default) → `Manual` (fill into the input box only) → `Auto` (automatic send, no second confirmation) — defaulting to the lowest tier `Copy`. Both the sending tier and the outbound image switch are owned by the Rust backend; the UI only renders state and forwards user requests. ⚠ `Manual` / `Auto` simulate keyboard and mouse input against WeChat; WeChat Security Center's 2026-12-03 notice lists automated scripts that control WeChat (including auto-reply) as prohibited plug-ins, with account-ban risk.
 - **Zero calls during silence**: Model inference triggers only when the perception pipeline detects a new message from the other party. Quiet periods incur zero network requests and zero token cost.
 
 ## Privacy and Security Boundaries
@@ -45,7 +45,7 @@ All outbound and session-binding switches default to their most conservative sta
 
 | Control | Default | Behavior |
 | --- | --- | --- |
-| Sending tier | **Fill only (`Manual`)** | Places the selected draft into the chat input box at the cursor. Sending requires explicitly raising the tier to `Auto`, which resets to `Manual` when the session ends. |
+| Sending tier | **Clipboard only (`Copy`, manual tier)** | Copies the selected draft to the local clipboard only — never looks for the WeChat window, never simulates keyboard or mouse input, never fills the input box. You paste and send it yourself. Explicitly raise the tier to `Manual` (fill only) or `Auto` (send without second confirmation); the tier resets to `Copy` when the session ends. ⚠ `Manual` / `Auto` simulate input against WeChat and carry account-ban risk. |
 | Images outbound | **Off** | Controls whether incoming image regions are cropped, encoded, and sent to a multimodal model. |
 | Session identity gate | **Locked on first frame** | Identifies the target conversation via a header pixel fingerprint (`HeaderPrint`) and maintains up to 16 isolated session buckets. Re-lock from the **system tray menu**, or switch between `Lock Current` and `Auto Follow` in Settings. |
 

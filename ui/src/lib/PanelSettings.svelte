@@ -432,7 +432,7 @@
       try {
         tier = await invoke<Tier>('get_tier');
       } catch {
-        tier = 'Manual';
+        tier = 'Copy';
       }
     }
   }
@@ -621,7 +621,7 @@
       if (recentRes.status === 'fulfilled') apply(recentRes.value);
       if (budgetRes.status === 'fulfilled') budget = budgetRes.value;
       if (imagesRes.status === 'fulfilled') imagesOut = imagesRes.value;
-      tier = tierRes.status === 'fulfilled' ? tierRes.value : 'Manual';
+      tier = tierRes.status === 'fulfilled' ? tierRes.value : 'Copy';
       sessionMode =
         modeRes.status === 'fulfilled' && modeRes.value === 'follow' ? 'follow' : 'lock';
       closeBehavior = closeRes.status === 'fulfilled' ? closeRes.value : 'exit';

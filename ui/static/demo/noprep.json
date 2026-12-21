@@ -122,5 +122,5 @@
   "ocr_calls": 7,
   "error": null,
   "phase": "read",
-  "tier": "Manual"
+  "tier": "Copy"
 }

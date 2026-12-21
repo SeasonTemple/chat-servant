@@ -48,13 +48,18 @@ Rust 核心 + Tauri 2 外壳 + Svelte 5 前端，先打通微信单聊。
    ⚠ 守卫是 `crates/reason/src/transport.rs` 的
    `the_draft_prompt_still_forbids_money_topics`：它逐词断言禁词还在，
    **删了就红**。加/改禁词请同步改本文与 `README.md`。
-5. **发送是分档的，且默认档最低。** 只有两档：`Manual`（仅填入）→ `Auto`
-   （自动发送）。**2026-10-15 砍掉的是 `Confirm`（二次确认后发送）**——
+5. **发送是分档的，且默认档最低。** 三档：`Copy`（手动档：仅复制候选到剪贴板，
+   默认，完全不碰微信）→ `Manual`（仅填入输入框）→ `Auto`（自动发送）。
+   **2026-10-15 砍掉的是 `Confirm`（二次确认后发送）**——
    决定与理由见 `docs/设计规范.md` §10 第 3b 条，不要凭空加回来。
    ⚠ `Auto` **不二次确认**：人点一下就发出去了，这拆掉了原先那道闸。
-   升档必须是显式的、可回退的、会话结束自动回落到 `Manual` 的操作。
+   ⚠ `Manual` / `Auto` 会**模拟键鼠操作微信**；微信安全中心 2026-12-03 公告把
+   用自动化脚本操控微信（典型情形列了「自动回复」）列为外挂打击对象，有封号风险。
+   所以 **2026-12-21 新增最低档 `Copy` 并设为默认**：只把候选写进剪贴板，
+   不找微信窗口、不模拟键鼠、不填输入框；由人自己粘贴、自己发送。
+   升档必须是显式的、可回退的、会话结束自动回落到 `Copy` 的操作。
    ⚠ 这是**安全模型**，不是排版：代码与本文必须逐字一致，
-   守卫是 `crates/core/src/dispatch.rs` 的 `the_tier_set_is_exactly_two_and_named`。
+   守卫是 `crates/core/src/dispatch.rs` 的 `the_tier_set_is_exactly_three_and_named`。
 6. **静默期零调用。** 没有新的对方消息时不调任何模型。十分钟没人说话就是十分钟零 token。
 7. **API key 不落普通文件、不进日志。** 只从 Windows 凭据管理器或环境变量读，
    报错文本一律脱敏。
@@ -859,4 +864,3 @@ cargo clean --release          # 重新打包前再编回来
   （`deny.toml` 的 `allow` 白名单 + 逐包名的 `exceptions`），本项目自己的
   发布物不在其管辖内。别为了图省事把 `BUSL-1.1` 塞进 `deny.toml` 的 `allow`——
   那等于给 BUSL 依赖开了口子。
-
